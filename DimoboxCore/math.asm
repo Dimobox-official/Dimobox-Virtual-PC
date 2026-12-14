@@ -1,0 +1,44 @@
+; math.asm: sum 1..10
+PRINT_STRING "Sum 1..10 = "
+MOV EBX, 10
+CALL sumTo
+STORE EAX, 0x300
+LOAD EDX, 0x300
+CALL printDec
+MOV EBX, 10
+PRINT_REG EBX
+HALT
+sumTo:
+PUSH EBX
+MOV EAX, 0
+sumLoop:
+ADD EAX, EBX
+DEC EBX
+JNZ sumLoop
+POP EBX
+RET
+printDec:
+MOV EBX, 0
+MOV ECX, 0
+countLoop:
+CMP EDX, 0
+JZ printDigits
+INC ECX
+CMP ECX, 10
+JNZ noCarry
+MOV ECX, 0
+INC EBX
+noCarry:
+DEC EDX
+JMP countLoop
+printDigits:
+CALL digit
+MOV EBX, ECX
+CALL digit
+RET
+digit:
+PUSH EBX
+ADD EBX, '0'
+PRINT_REG EBX
+POP EBX
+RET

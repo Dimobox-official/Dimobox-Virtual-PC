@@ -1,0 +1,297 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Тёмная тема (по умолчанию) -->
+    <style name="Theme.Dimobox" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowAnimationStyle">@style/DimoboxScreens</item>
+        <item name="dbBg">@color/bg</item>
+        <item name="dbSurface">@color/surface</item>
+        <item name="dbCard">@color/card</item>
+        <item name="dbCardStroke">@color/card_stroke</item>
+        <item name="dbText">@color/text</item>
+        <item name="dbTextDim">@color/text_dim</item>
+        <item name="dbAccent">@color/accent</item>
+        <item name="dbOnAccent">#FF04122B</item>
+        <item name="colorPrimary">@color/accent</item>
+        <item name="colorOnPrimary">#FF04122B</item>
+        <item name="colorPrimaryContainer">#FF1C3A6E</item>
+        <item name="colorOnPrimaryContainer">#FFD8E6FF</item>
+        <item name="colorSecondary">@color/accent</item>
+        <item name="colorSurface">@color/surface</item>
+        <item name="colorOnSurface">@color/text</item>
+        <item name="colorSurfaceVariant">@color/card</item>
+        <item name="colorOnSurfaceVariant">@color/text_dim</item>
+        <item name="colorOutline">#FF5A6885</item>
+        <item name="colorOutlineVariant">@color/card_stroke</item>
+        <item name="colorSurfaceContainerLowest">@color/bg</item>
+        <item name="colorSurfaceContainerLow">@color/surface</item>
+        <item name="colorSurfaceContainer">@color/surface</item>
+        <item name="colorSurfaceContainerHigh">@color/card</item>
+        <item name="colorSurfaceContainerHighest">@color/card_stroke</item>
+        <item name="android:colorBackground">@color/bg</item>
+        <item name="android:statusBarColor">@color/bg</item>
+        <item name="android:navigationBarColor">@color/bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <!-- Фирменные темы: те же, что у менеджера на ПК -->
+    <style name="Theme.Dimobox.Aurora">
+        <item name="dbBg">#FF0B0E1E</item>
+        <item name="dbSurface">#FF12162C</item>
+        <item name="dbCard">#FF171B33</item>
+        <item name="dbCardStroke">#FF2C3158</item>
+        <item name="dbText">#FFF2F4FF</item>
+        <item name="dbTextDim">#FF9AA2C8</item>
+        <item name="dbAccent">#FF8C70FF</item>
+        <item name="dbOnAccent">#FFFFFFFF</item>
+        <item name="dbAccent2">#FF21D4FD</item>
+        <item name="colorPrimary">#FF8C70FF</item>
+        <item name="colorOnPrimary">#FFFFFFFF</item>
+        <item name="colorPrimaryContainer">#FF2F2570</item>
+        <item name="colorOnPrimaryContainer">#FFE4DEFF</item>
+        <item name="colorSecondary">#FF8C70FF</item>
+        <item name="colorOnSecondary">#FFFFFFFF</item>
+        <item name="colorSecondaryContainer">#FF2F2570</item>
+        <item name="colorOnSecondaryContainer">#FFE4DEFF</item>
+        <item name="colorSurface">#FF12162C</item>
+        <item name="colorOnSurface">#FFF2F4FF</item>
+        <item name="colorSurfaceVariant">#FF171B33</item>
+        <item name="colorOnSurfaceVariant">#FF9AA2C8</item>
+        <item name="colorOutline">#FF9AA2C8</item>
+        <item name="colorOutlineVariant">#FF2C3158</item>
+        <item name="colorSurfaceContainerLowest">#FF0B0E1E</item>
+        <item name="colorSurfaceContainerLow">#FF12162C</item>
+        <item name="colorSurfaceContainer">#FF12162C</item>
+        <item name="colorSurfaceContainerHigh">#FF171B33</item>
+        <item name="colorSurfaceContainerHighest">#FF2C3158</item>
+        <item name="android:colorBackground">#FF0B0E1E</item>
+        <item name="android:statusBarColor">#FF0B0E1E</item>
+        <item name="android:navigationBarColor">#FF0B0E1E</item>
+    </style>
+
+    <style name="Theme.Dimobox.Sunset">
+        <item name="dbBg">#FF1A0C1F</item>
+        <item name="dbSurface">#FF241229</item>
+        <item name="dbCard">#FF2A1630</item>
+        <item name="dbCardStroke">#FF472A48</item>
+        <item name="dbText">#FFFFF4EC</item>
+        <item name="dbTextDim">#FFCFA8A8</item>
+        <item name="dbAccent">#FFFF6F7D</item>
+        <item name="dbOnAccent">#FF1A0C1F</item>
+        <item name="dbAccent2">#FFFFC371</item>
+        <item name="colorPrimary">#FFFF6F7D</item>
+        <item name="colorOnPrimary">#FF1A0C1F</item>
+        <item name="colorPrimaryContainer">#FF5A2233</item>
+        <item name="colorOnPrimaryContainer">#FFFFE0DC</item>
+        <item name="colorSecondary">#FFFF6F7D</item>
+        <item name="colorOnSecondary">#FF1A0C1F</item>
+        <item name="colorSecondaryContainer">#FF5A2233</item>
+        <item name="colorOnSecondaryContainer">#FFFFE0DC</item>
+        <item name="colorSurface">#FF241229</item>
+        <item name="colorOnSurface">#FFFFF4EC</item>
+        <item name="colorSurfaceVariant">#FF2A1630</item>
+        <item name="colorOnSurfaceVariant">#FFCFA8A8</item>
+        <item name="colorOutline">#FFCFA8A8</item>
+        <item name="colorOutlineVariant">#FF472A48</item>
+        <item name="colorSurfaceContainerLowest">#FF1A0C1F</item>
+        <item name="colorSurfaceContainerLow">#FF241229</item>
+        <item name="colorSurfaceContainer">#FF241229</item>
+        <item name="colorSurfaceContainerHigh">#FF2A1630</item>
+        <item name="colorSurfaceContainerHighest">#FF472A48</item>
+        <item name="android:colorBackground">#FF1A0C1F</item>
+        <item name="android:statusBarColor">#FF1A0C1F</item>
+        <item name="android:navigationBarColor">#FF1A0C1F</item>
+    </style>
+
+    <style name="Theme.Dimobox.Terminal">
+        <item name="dbBg">#FF050A06</item>
+        <item name="dbSurface">#FF08110B</item>
+        <item name="dbCard">#FF0A140D</item>
+        <item name="dbCardStroke">#FF1F4A2E</item>
+        <item name="dbText">#FF9CFFB8</item>
+        <item name="dbTextDim">#FF4E9C68</item>
+        <item name="dbAccent">#FF33FF88</item>
+        <item name="dbOnAccent">#FF04100A</item>
+        <item name="dbAccent2">#FF33FF88</item>
+        <item name="colorPrimary">#FF33FF88</item>
+        <item name="colorOnPrimary">#FF04100A</item>
+        <item name="colorPrimaryContainer">#FF0F3A20</item>
+        <item name="colorOnPrimaryContainer">#FF9CFFB8</item>
+        <item name="colorSecondary">#FF33FF88</item>
+        <item name="colorOnSecondary">#FF04100A</item>
+        <item name="colorSecondaryContainer">#FF0F3A20</item>
+        <item name="colorOnSecondaryContainer">#FF9CFFB8</item>
+        <item name="colorSurface">#FF08110B</item>
+        <item name="colorOnSurface">#FF9CFFB8</item>
+        <item name="colorSurfaceVariant">#FF0A140D</item>
+        <item name="colorOnSurfaceVariant">#FF4E9C68</item>
+        <item name="colorOutline">#FF4E9C68</item>
+        <item name="colorOutlineVariant">#FF1F4A2E</item>
+        <item name="colorSurfaceContainerLowest">#FF050A06</item>
+        <item name="colorSurfaceContainerLow">#FF08110B</item>
+        <item name="colorSurfaceContainer">#FF08110B</item>
+        <item name="colorSurfaceContainerHigh">#FF0A140D</item>
+        <item name="colorSurfaceContainerHighest">#FF1F4A2E</item>
+        <item name="android:colorBackground">#FF050A06</item>
+        <item name="android:statusBarColor">#FF050A06</item>
+        <item name="android:navigationBarColor">#FF050A06</item>
+        <item name="android:fontFamily">monospace</item>
+    </style>
+
+    <style name="Theme.Dimobox.Mint" parent="Theme.Dimobox.Light">
+        <item name="dbBg">#FFF4F6EE</item>
+        <item name="dbSurface">#FFFAFBF6</item>
+        <item name="dbCard">#FFFFFFFF</item>
+        <item name="dbCardStroke">#FFDCE5DC</item>
+        <item name="dbText">#FF15251F</item>
+        <item name="dbTextDim">#FF62756B</item>
+        <item name="dbAccent">#FF00A884</item>
+        <item name="dbOnAccent">#FFFFFFFF</item>
+        <item name="dbAccent2">#FF38C6D9</item>
+        <item name="colorPrimary">#FF00A884</item>
+        <item name="colorOnPrimary">#FFFFFFFF</item>
+        <item name="colorPrimaryContainer">#FFCDEFE4</item>
+        <item name="colorOnPrimaryContainer">#FF00382B</item>
+        <item name="colorSecondary">#FF00A884</item>
+        <item name="colorOnSecondary">#FFFFFFFF</item>
+        <item name="colorSecondaryContainer">#FFCDEFE4</item>
+        <item name="colorOnSecondaryContainer">#FF00382B</item>
+        <item name="colorSurface">#FFFAFBF6</item>
+        <item name="colorOnSurface">#FF15251F</item>
+        <item name="colorSurfaceVariant">#FFFFFFFF</item>
+        <item name="colorOnSurfaceVariant">#FF62756B</item>
+        <item name="colorOutline">#FF62756B</item>
+        <item name="colorOutlineVariant">#FFDCE5DC</item>
+        <item name="colorSurfaceContainerLowest">#FFF4F6EE</item>
+        <item name="colorSurfaceContainerLow">#FFFAFBF6</item>
+        <item name="colorSurfaceContainer">#FFFAFBF6</item>
+        <item name="colorSurfaceContainerHigh">#FFFFFFFF</item>
+        <item name="colorSurfaceContainerHighest">#FFDCE5DC</item>
+        <item name="android:colorBackground">#FFF4F6EE</item>
+        <item name="android:statusBarColor">#FFF4F6EE</item>
+        <item name="android:navigationBarColor">#FFF4F6EE</item>
+    </style>
+
+    <!-- Плавная смена экранов -->
+    <style name="DimoboxScreens" parent="">
+        <item name="android:activityOpenEnterAnimation">@anim/screen_open_in</item>
+        <item name="android:activityOpenExitAnimation">@anim/screen_open_out</item>
+        <item name="android:activityCloseEnterAnimation">@anim/screen_close_in</item>
+        <item name="android:activityCloseExitAnimation">@anim/screen_close_out</item>
+    </style>
+
+    <!-- Чёрная тема для экранов OLED -->
+    <style name="Theme.Dimobox.Black">
+        <item name="dbBg">#FF000000</item>
+        <item name="dbSurface">#FF0A0A0A</item>
+        <item name="dbCard">#FF121212</item>
+        <item name="dbCardStroke">#FF262626</item>
+        <item name="dbText">#FFF2F2F2</item>
+        <item name="dbTextDim">#FF9A9A9A</item>
+        <item name="colorSurface">#FF0A0A0A</item>
+        <item name="colorOnSurface">#FFF2F2F2</item>
+        <item name="colorSurfaceVariant">#FF121212</item>
+        <item name="colorOnSurfaceVariant">#FF9A9A9A</item>
+        <item name="colorOutline">#FF5C5C5C</item>
+        <item name="colorOutlineVariant">#FF262626</item>
+        <item name="colorSurfaceContainerLowest">#FF000000</item>
+        <item name="colorSurfaceContainerLow">#FF0A0A0A</item>
+        <item name="colorSurfaceContainer">#FF0A0A0A</item>
+        <item name="colorSurfaceContainerHigh">#FF121212</item>
+        <item name="colorSurfaceContainerHighest">#FF262626</item>
+        <item name="android:colorBackground">#FF000000</item>
+        <item name="android:statusBarColor">#FF000000</item>
+        <item name="android:navigationBarColor">#FF000000</item>
+    </style>
+
+    <!-- Светлая тема -->
+    <style name="Theme.Dimobox.Light" parent="Theme.Material3.Light.NoActionBar">
+        <item name="android:windowAnimationStyle">@style/DimoboxScreens</item>
+        <item name="dbBg">#FFF4F6FB</item>
+        <item name="dbSurface">#FFE9EDF5</item>
+        <item name="dbCard">#FFFFFFFF</item>
+        <item name="dbCardStroke">#FFDDE3EE</item>
+        <item name="dbText">#FF141A26</item>
+        <item name="dbTextDim">#FF5C6880</item>
+        <item name="dbAccent">#FF1F5FD0</item>
+        <item name="dbOnAccent">#FFFFFFFF</item>
+        <item name="colorSurface">#FFFFFFFF</item>
+        <item name="colorOnSurface">#FF141A26</item>
+        <item name="colorSurfaceVariant">#FFE9EDF5</item>
+        <item name="colorOnSurfaceVariant">#FF5C6880</item>
+        <item name="colorOutline">#FF8A94A8</item>
+        <item name="colorOutlineVariant">#FFDDE3EE</item>
+        <item name="colorSurfaceContainerLowest">#FFFFFFFF</item>
+        <item name="colorSurfaceContainerLow">#FFF4F6FB</item>
+        <item name="colorSurfaceContainer">#FFEEF1F8</item>
+        <item name="colorSurfaceContainerHigh">#FFFFFFFF</item>
+        <item name="colorSurfaceContainerHighest">#FFE9EDF5</item>
+        <item name="android:colorBackground">#FFF4F6FB</item>
+        <item name="android:statusBarColor">#FFF4F6FB</item>
+        <item name="android:navigationBarColor">#FFF4F6FB</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+
+    <!-- Накладывается поверх темы в окне машины: Themes.apply(activity, fullscreen = true) -->
+    <style name="Theme.Dimobox.Fullscreen" parent="Theme.Dimobox">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:statusBarColor">@android:color/black</item>
+        <item name="android:navigationBarColor">@android:color/black</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+
+    <style name="FullscreenOverlay" parent="">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:statusBarColor">@android:color/black</item>
+        <item name="android:navigationBarColor">@android:color/black</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+
+    <!-- Окно меню машины: плавающая карточка поверх затемнённого экрана гостя -->
+    <style name="VmMenuDialog" parent="">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowFrame">@null</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowIsFloating">true</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowCloseOnTouchOutside">true</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.6</item>
+        <item name="android:windowAnimationStyle">@style/VmMenuAnimation</item>
+    </style>
+
+    <style name="VmMenuAnimation" parent="">
+        <item name="android:windowEnterAnimation">@anim/menu_in</item>
+        <item name="android:windowExitAnimation">@anim/menu_out</item>
+    </style>
+
+    <style name="SectionTitle">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">20dp</item>
+        <item name="android:layout_marginBottom">6dp</item>
+        <item name="android:textColor">?attr/dbAccent</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:letterSpacing">0.05</item>
+    </style>
+
+    <style name="KeyButton" parent="Widget.Material3.Button.TonalButton">
+        <item name="android:minWidth">0dp</item>
+        <item name="android:minHeight">0dp</item>
+        <item name="android:paddingStart">10dp</item>
+        <item name="android:paddingEnd">10dp</item>
+        <item name="android:layout_marginEnd">4dp</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:insetTop">2dp</item>
+        <item name="android:insetBottom">2dp</item>
+        <item name="cornerRadius">10dp</item>
+        <item name="backgroundTint">#CC1E2A40</item>
+        <item name="android:textColor">#FFE4ECFF</item>
+    </style>
+</resources>

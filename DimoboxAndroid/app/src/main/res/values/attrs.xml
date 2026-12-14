@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Цвета оформления: значения задают темы (тёмная, светлая, чёрная) и акцент (Themes.kt) -->
+<resources>
+    <attr name="dbBg" format="color" />
+    <attr name="dbSurface" format="color" />
+    <attr name="dbCard" format="color" />
+    <attr name="dbCardStroke" format="color" />
+    <attr name="dbText" format="color" />
+    <attr name="dbTextDim" format="color" />
+    <attr name="dbAccent" format="color" />
+    <attr name="dbOnAccent" format="color" />
+    <attr name="dbAccent2" format="color" />
+</resources>

@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:background="?attr/dbBg">
+
+    <com.google.android.material.appbar.MaterialToolbar android:id="@+id/toolbar"
+        android:layout_width="match_parent" android:layout_height="?attr/actionBarSize"
+        android:background="@drawable/bg_header" app:titleTextColor="?attr/dbText" />
+
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical" android:padding="20dp">
+
+            <com.google.android.material.textfield.TextInputLayout
+                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:hint="@string/name">
+                <com.google.android.material.textfield.TextInputEditText android:id="@+id/name"
+                    android:layout_width="match_parent" android:layout_height="wrap_content" android:inputType="text"
+                    android:maxLines="1" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <TextView style="@style/SectionTitle" android:text="@string/system" />
+            <com.google.android.material.chip.ChipGroup android:id="@+id/systems"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                app:singleSelection="true" app:selectionRequired="true" />
+
+            <TextView android:id="@+id/memLabel" style="@style/SectionTitle" />
+            <com.google.android.material.slider.Slider android:id="@+id/memory"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:valueFrom="0" android:valueTo="9" android:stepSize="1" />
+
+            <TextView android:id="@+id/diskLabel" style="@style/SectionTitle" />
+            <com.google.android.material.slider.Slider android:id="@+id/disk"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:valueFrom="0" android:valueTo="8" android:stepSize="1" />
+
+            <TextView style="@style/SectionTitle" android:text="@string/cd_image" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+                <TextView android:id="@+id/cdName" android:layout_width="0dp" android:layout_weight="1"
+                    android:layout_height="wrap_content" android:textColor="?attr/dbText" android:maxLines="2" android:ellipsize="middle" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/cdClear"
+                    style="@style/Widget.Material3.Button.TextButton" android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" android:text="@string/remove" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/cdPick"
+                    style="@style/Widget.Material3.Button.TonalButton" android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" android:text="@string/choose" />
+            </LinearLayout>
+
+            <TextView style="@style/SectionTitle" android:text="@string/floppy_image" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+                <TextView android:id="@+id/fdName" android:layout_width="0dp" android:layout_weight="1"
+                    android:layout_height="wrap_content" android:textColor="?attr/dbText" android:maxLines="2" android:ellipsize="middle" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/fdClear"
+                    style="@style/Widget.Material3.Button.TextButton" android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" android:text="@string/remove" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/fdPick"
+                    style="@style/Widget.Material3.Button.TonalButton" android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" android:text="@string/choose" />
+            </LinearLayout>
+
+            <TextView style="@style/SectionTitle" android:text="@string/hdd_image" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+                <TextView android:id="@+id/hdName" android:layout_width="0dp" android:layout_weight="1"
+                    android:layout_height="wrap_content" android:textColor="?attr/dbText" android:maxLines="2" android:ellipsize="middle" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/hdClear"
+                    style="@style/Widget.Material3.Button.TextButton" android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" android:text="@string/remove" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/hdPick"
+                    style="@style/Widget.Material3.Button.TonalButton" android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" android:text="@string/choose" />
+            </LinearLayout>
+
+            <TextView style="@style/SectionTitle" android:text="@string/options" />
+            <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/bootCd"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/boot_cd" />
+            <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/jit"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/jit" />
+            <TextView android:id="@+id/jitNote" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:text="@string/jit_arm" android:textColor="?attr/dbTextDim" android:textSize="12sp" />
+            <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/sound"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/sound" />
+            <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/network"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/network" />
+            <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/cpu64"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/cpu64" />
+        </LinearLayout>
+    </ScrollView>
+
+    <com.google.android.material.button.MaterialButton android:id="@+id/save"
+        android:layout_width="match_parent" android:layout_height="60dp" android:layout_margin="16dp"
+        android:text="@string/save" app:cornerRadius="16dp" app:backgroundTint="?attr/dbAccent" android:textColor="?attr/dbOnAccent" />
+</LinearLayout>

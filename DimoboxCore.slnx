@@ -1,0 +1,8 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Project Path="DimoboxCore/DimoboxCore.vcxproj" Id="ddc8c93f-bbd7-4420-ab2d-91214aadf973" />
+  <Project Path="DimoboxManager/DimoboxManager.vcxproj" Id="5b2c7a1e-3f4d-4e8a-9c6b-1d2e3f4a5b6c" />
+</Solution>

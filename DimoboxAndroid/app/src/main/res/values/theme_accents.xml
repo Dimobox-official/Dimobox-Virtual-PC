@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Акцентные цвета: накладываются на тему (Themes.kt). Dark — для тёмной и чёрной темы, Light — для светлой -->
+<resources>
+    <style name="Accent.Blue.Dark" parent="">
+        <item name="dbAccent">#FF5B9BFF</item>
+        <item name="dbOnAccent">#FF04122B</item>
+        <item name="colorPrimary">#FF5B9BFF</item>
+        <item name="colorOnPrimary">#FF04122B</item>
+        <item name="colorPrimaryContainer">#FF1C3A6E</item>
+        <item name="colorOnPrimaryContainer">#FFD8E6FF</item>
+        <item name="colorSecondary">#FF5B9BFF</item>
+        <item name="colorOnSecondary">#FF04122B</item>
+        <item name="colorSecondaryContainer">#FF1C3A6E</item>
+        <item name="colorOnSecondaryContainer">#FFD8E6FF</item>
+    </style>
+    <style name="Accent.Blue.Light" parent="">
+        <item name="dbAccent">#FF1F5FD0</item>
+        <item name="dbOnAccent">#FFFFFFFF</item>
+        <item name="colorPrimary">#FF1F5FD0</item>
+        <item name="colorOnPrimary">#FFFFFFFF</item>
+        <item name="colorPrimaryContainer">#FFD8E6FF</item>
+        <item name="colorOnPrimaryContainer">#FF0B2A66</item>
+        <item name="colorSecondary">#FF1F5FD0</item>
+        <item name="colorOnSecondary">#FFFFFFFF</item>
+        <item name="colorSecondaryContainer">#FFD8E6FF</item>
+        <item name="colorOnSecondaryContainer">#FF0B2A66</item>
+    </style>
+    <style name="Accent.Violet.Dark" parent="">
+        <item name="dbAccent">#FFB39DFF</item>
+        <item name="dbOnAccent">#FF1C0F4A</item>
+        <item name="colorPrimary">#FFB39DFF</item>
+        <item name="colorOnPrimary">#FF1C0F4A</item>
+        <item name="colorPrimaryContainer">#FF3B2A80</item>
+        <item name="colorOnPrimaryContainer">#FFE6DEFF</item>
+        <item name="colorSecondary">#FFB39DFF</item>
+        <item name="colorOnSecondary">#FF1C0F4A</item>
+        <item name="colorSecondaryContainer">#FF3B2A80</item>
+        <item name="colorOnSecondaryContainer">#FFE6DEFF</item>
+    </style>
+    <style name="Accent.Violet.Light" parent="">
+        <item name="dbAccent">#FF6A45D9</item>
+        <item name="dbOnAccent">#FFFFFFFF</item>
+        <item name="colorPrimary">#FF6A45D9</item>
+        <item name="colorOnPrimary">#FFFFFFFF</item>
+        <item name="colorPrimaryContainer">#FFE6DEFF</item>
+        <item name="colorOnPrimaryContainer">#FF22115F</item>
+        <item name="colorSecondary">#FF6A45D9</item>
+        <item name="colorOnSecondary">#FFFFFFFF</item>
+        <item name="colorSecondaryContainer">#FFE6DEFF</item>
+        <item name="colorOnSecondaryContainer">#FF22115F</item>
+    </style>
+    <style name="Accent.Teal.Dark" parent="">
+        <item name="dbAccent">#FF4DD0C8</item>
+        <item name="dbOnAccent">#FF00201E</item>
+        <item name="colorPrimary">#FF4DD0C8</item>
+        <item name="colorOnPrimary">#FF00201E</item>
+        <item name="colorPrimaryContainer">#FF0F4F4B</item>
+        <item name="colorOnPrimaryContainer">#FFB8F5EF</item>
+        <item name="colorSecondary">#FF4DD0C8</item>
+        <item name="colorOnSecondary">#FF00201E</item>
+        <item name="colorSecondaryContainer">#FF0F4F4B</item>
+        <item name="colorOnSecondaryContainer">#FFB8F5EF</item>
+    </style>
+    <style name="Accent.Teal.Light" parent="">
+        <item name="dbAccent">#FF00807A</item>
+        <item name="dbOnAccent">#FFFFFFFF</item>
+        <item name="colorPrimary">#FF00807A</item>
+        <item name="colorOnPrimary">#FFFFFFFF</item>
+        <item name="colorPrimaryContainer">#FFB8F0EB</item>
+        <item name="colorOnPrimaryContainer">#FF00302D</item>
+        <item name="colorSecondary">#FF00807A</item>
+        <item name="colorOnSecondary">#FFFFFFFF</item>
+        <item name="colorSecondaryContainer">#FFB8F0EB</item>
+        <item name="colorOnSecondaryContainer">#FF00302D</item>
+    </style>
+    <style name="Accent.Green.Dark" parent="">
+        <item name="dbAccent">#FF6FD97A</item>
+        <item name="dbOnAccent">#FF04210A</item>
+        <item name="colorPrimary">#FF6FD97A</item>
+        <item name="colorOnPrimary">#FF04210A</item>
+        <item name="colorPrimaryContainer">#FF1E5527</item>
+        <item name="colorOnPrimaryContainer">#FFCBF5CF</item>
+        <item name="colorSecondary">#FF6FD97A</item>
+        <item name="colorOnSecondary">#FF04210A</item>
+        <item name="colorSecondaryContainer">#FF1E5527</item>
+        <item name="colorOnSecondaryContainer">#FFCBF5CF</item>
+    </style>
+    <style name="Accent.Green.Light" parent="">
+        <item name="dbAccent">#FF2E8B3D</item>
+        <item name="dbOnAccent">#FFFFFFFF</item>
+        <item name="colorPrimary">#FF2E8B3D</item>
+        <item name="colorOnPrimary">#FFFFFFFF</item>
+        <item name="colorPrimaryContainer">#FFCFF1D3</item>
+        <item name="colorOnPrimaryContainer">#FF0A3212</item>
+        <item name="colorSecondary">#FF2E8B3D</item>
+        <item name="colorOnSecondary">#FFFFFFFF</item>
+        <item name="colorSecondaryContainer">#FFCFF1D3</item>
+        <item name="colorOnSecondaryContainer">#FF0A3212</item>
+    </style>
+    <style name="Accent.Orange.Dark" parent="">
+        <item name="dbAccent">#FFFFB05C</item>
+        <item name="dbOnAccent">#FF2B1500</item>
+        <item name="colorPrimary">#FFFFB05C</item>
+        <item name="colorOnPrimary">#FF2B1500</item>
+        <item name="colorPrimaryContainer">#FF6B3F0A</item>
+        <item name="colorOnPrimaryContainer">#FFFFE0BF</item>
+        <item name="colorSecondary">#FFFFB05C</item>
+        <item name="colorOnSecondary">#FF2B1500</item>
+        <item name="colorSecondaryContainer">#FF6B3F0A</item>
+        <item name="colorOnSecondaryContainer">#FFFFE0BF</item>
+    </style>
+    <style name="Accent.Orange.Light" parent="">
+        <item name="dbAccent">#FFC75F00</item>
+        <item name="dbOnAccent">#FFFFFFFF</item>
+        <item name="colorPrimary">#FFC75F00</item>
+        <item name="colorOnPrimary">#FFFFFFFF</item>
+        <item name="colorPrimaryContainer">#FFFFE0BF</item>
+        <item name="colorOnPrimaryContainer">#FF3F1F00</item>
+        <item name="colorSecondary">#FFC75F00</item>
+        <item name="colorOnSecondary">#FFFFFFFF</item>
+        <item name="colorSecondaryContainer">#FFFFE0BF</item>
+        <item name="colorOnSecondaryContainer">#FF3F1F00</item>
+    </style>
+    <style name="Accent.Pink.Dark" parent="">
+        <item name="dbAccent">#FFFF8AB8</item>
+        <item name="dbOnAccent">#FF3A0A20</item>
+        <item name="colorPrimary">#FFFF8AB8</item>
+        <item name="colorOnPrimary">#FF3A0A20</item>
+        <item name="colorPrimaryContainer">#FF7A2750</item>
+        <item name="colorOnPrimaryContainer">#FFFFD9E6</item>
+        <item name="colorSecondary">#FFFF8AB8</item>
+        <item name="colorOnSecondary">#FF3A0A20</item>
+        <item name="colorSecondaryContainer">#FF7A2750</item>
+        <item name="colorOnSecondaryContainer">#FFFFD9E6</item>
+    </style>
+    <style name="Accent.Pink.Light" parent="">
+        <item name="dbAccent">#FFC92C6D</item>
+        <item name="dbOnAccent">#FFFFFFFF</item>
+        <item name="colorPrimary">#FFC92C6D</item>
+        <item name="colorOnPrimary">#FFFFFFFF</item>
+        <item name="colorPrimaryContainer">#FFFFD9E6</item>
+        <item name="colorOnPrimaryContainer">#FF4B0A2A</item>
+        <item name="colorSecondary">#FFC92C6D</item>
+        <item name="colorOnSecondary">#FFFFFFFF</item>
+        <item name="colorSecondaryContainer">#FFFFD9E6</item>
+        <item name="colorOnSecondaryContainer">#FF4B0A2A</item>
+    </style>
+</resources>

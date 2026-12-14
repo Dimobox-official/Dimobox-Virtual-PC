@@ -1,0 +1,58 @@
+# Сборки и промежуточные файлы
+build/*
+!build/*.ps1
+!build/*.props
+x64/
+*/x64/
+*/*/x64/
+DimoboxCore/Release/
+DimoboxCore/DimoboxCore/
+DimoboxManager/DimoboxManager/
+.vs/
+*.obj
+*.pdb
+*.ipdb
+*.iobj
+*.ilk
+*.log
+*.tlog
+
+# Android
+DimoboxAndroid/.gradle/
+DimoboxAndroid/app/build/
+DimoboxAndroid/app/.cxx/
+DimoboxAndroid/sdk
+DimoboxAndroid/local.properties
+
+# Готовые программы, релизы, инструменты
+Release/
+Dist/
+platform-tools/
+*.exe
+*.dll
+*.apk
+*.msi
+
+# Образы дисков, архивы, игры
+*.ddi
+*.img
+*.vhd
+*.vdi
+*.iso
+*.7z
+*.rar
+*.zip
+
+# Выход тестовых скриптов
+tools/test/*.png
+tools/test/*.bmp
+
+# Локально сгенерированные файлы и ключи
+DimoboxAndroid/app/src/main/cpp/BakedFonts.h
+*.dmb
+*.jks
+*.keystore
+*.pfx
+*.p12
+*.key
+third_party/lib/
