@@ -3,8 +3,8 @@
 Эмулятор ПК x86 / x86-64 для Windows и Android: запускает DOS, Windows 95–11, Linux.
 PC emulator (x86 / x86-64) for Windows and Android: runs DOS, Windows 95–11 and Linux.
 
-Здесь доступны исходники Dimobox Virtual PC для Windows и Android. Готовые сборки находятся во вкладке **Releases**.
-This repository contains the Windows and Android source code. Download prebuilt versions from **Releases**.
+**14 декабря 2026 года** исходный код Dimobox Virtual PC для Windows и Android опубликован под [лицензией MIT](LICENSE). Готовые сборки доступны во вкладке **Releases**.
+The Dimobox Virtual PC source code for Windows and Android was published on **December 14, 2026** under the [MIT license](LICENSE). Prebuilt versions are available under **Releases**.
 
 ## Скачать / Download
 - Windows 10/11 x64: `Dimobox-Virtual-PC-<версия>-x64.msi` (установщик) или `...-portable-x64.zip` (без установки)
@@ -23,6 +23,12 @@ This repository contains the Windows and Android source code. Download prebuilt 
 - Многоядерность (SMP), сеть с NAT, звук (Sound Blaster 16, AC'97, Intel HD Audio)
 - Своя 3D-видеокарта Dimobox GPU (Direct3D 9 в Windows 7)
 - Быстрый старт со снимка, общие папки, гостевые дополнения
+
+## Правила для форков / Fork attribution
+
+Если публикуете изменённую версию, укажите в README и описании выпуска, что это **модифицированный форк Dimobox Virtual PC**. Назовите автора оригинального проекта — **Dimobox** — и дайте ссылку на [оригинальный репозиторий](https://github.com/Dimobox-official/Dimobox-Virtual-PC). [Правила и пример подписи для форков](CONTRIBUTING.md).
+
+Label modified releases as a **modified fork of Dimobox Virtual PC**, credit **Dimobox** as the original developer, and link to the [upstream repository](https://github.com/Dimobox-official/Dimobox-Virtual-PC). See [fork attribution guidelines](CONTRIBUTING.md).
 
 ## Автор
 - Telegram: https://t.me/dimobox_official
