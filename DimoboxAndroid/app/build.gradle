@@ -37,6 +37,7 @@ android {
             signingConfig signingConfigs.debug
         }
         debug {
+            if (project.hasProperty('verificationBuild')) applicationIdSuffix '.verification'
             externalNativeBuild { cmake { arguments "-DCMAKE_BUILD_TYPE=Release" } }
         }
     }

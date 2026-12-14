@@ -10,9 +10,15 @@ The Dimobox Virtual PC source code for Windows and Android was published on **De
 - Windows 10/11 x64: `Dimobox-Virtual-PC-<версия>-x64.msi` (установщик) или `...-portable-x64.zip` (без установки)
 - Android (ARM64): `Dimobox-Virtual-PC-<версия>-android.apk`
 
+## Проверка и безопасность / Verification and security
+
+- [Сборки из публичных исходников и их проверка / Verify a build](VERIFY.md)
+- [Разрешения и сетевой доступ / Permissions and networking](PRIVACY.md)
+- [Приватные сообщения об уязвимостях / Report a vulnerability](SECURITY.md)
+
 ## Сборка из исходников
 
-Для Windows откройте DimoboxCore.slnx в Visual Studio 2026 с компонентами C++ для настольных приложений и соберите конфигурацию Release | x64. Для проверки запустите собранный DimoboxCore.exe с аргументом --test-pc. Поддержка VirGL в Windows включается, когда в third_party/lib/win64 есть обе статические библиотеки virgl.lib и epoxy.lib. Исходники этих зависимостей лежат в third_party/src.
+Для Windows установите SDL2, например через vcpkg командой vcpkg install sdl2:x64-windows. Откройте DimoboxCore.slnx в Visual Studio 2026 с компонентами C++ для настольных приложений и соберите конфигурацию Release | x64. Для проверки запустите собранный DimoboxCore.exe с аргументом --test-pc. Поддержка VirGL в Windows включается, когда в third_party/lib/win64 есть обе статические библиотеки virgl.lib и epoxy.lib. Исходники этих зависимостей лежат в third_party/src.
 
 Для Android см. [инструкцию сборки](DimoboxAndroid/README.md).
 

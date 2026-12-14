@@ -1,0 +1,146 @@
+name: Build and verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64 build and tests
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Download and verify SDL2
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'SDL2-devel-2.32.10-VC.zip'
+          $url = 'https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-VC.zip'
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $expected = 'af347939395a58b365846aaea27391e69f9ec9d4dd650d6ac40802159b418a6e'
+          if ((Get-FileHash -LiteralPath $archive).Hash -ne $expected) {
+            throw 'SDL2 download does not match the pinned SHA-256'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          $sdl = Join-Path $env:RUNNER_TEMP 'SDL2-2.32.10'
+          $include = Join-Path $sdl 'headers/SDL2'
+          New-Item -ItemType Directory -Path $include | Out-Null
+          Copy-Item -Path (Join-Path $sdl 'include/*.h') -Destination $include
+
+      - name: Build Windows binaries
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $msbuild = & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild -find 'MSBuild/Current/Bin/MSBuild.exe' |
+            Select-Object -First 1
+          if (-not $msbuild) { throw 'MSBuild is unavailable' }
+          $sdl = Join-Path $env:RUNNER_TEMP 'SDL2-2.32.10'
+          $include = Join-Path $sdl 'headers'
+          $lib = Join-Path $sdl 'lib/x64'
+          $out = Join-Path $env:RUNNER_TEMP 'dimobox-windows'
+          $distProps = Join-Path $PWD 'build/Dist.props'
+          & $msbuild DimoboxCore.slnx /m /p:Configuration=Release /p:Platform=x64 "/p:OutDir=$out/" "/p:ForceImportAfterCppTargets=$distProps" "/p:DimoboxSdlInclude=$include" "/p:DimoboxSdlLib=$lib"
+          if ($LASTEXITCODE -ne 0) { throw 'MSBuild failed' }
+          Copy-Item -LiteralPath (Join-Path $lib 'SDL2.dll'),(Join-Path $sdl 'LICENSE.txt') -Destination $out
+          Rename-Item -LiteralPath (Join-Path $out 'LICENSE.txt') -NewName 'SDL2-LICENSE.txt'
+          Copy-Item -LiteralPath LICENSE,THIRD-PARTY-NOTICES.md -Destination $out
+
+      - name: Run PC regression tests
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'dimobox-windows/DimoboxCore.exe'
+          Push-Location $env:RUNNER_TEMP
+          try {
+            & $exe --test-pc
+            if ($LASTEXITCODE -ne 0) { throw 'PC regression tests failed' }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Package Windows verification build
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'dimobox-windows'
+          $files = 'DimoboxCore.exe','DimoboxManager.exe','SDL2.dll','SDL2-LICENSE.txt','LICENSE','THIRD-PARTY-NOTICES.md' |
+            ForEach-Object { Join-Path $out $_ }
+          New-Item -ItemType Directory -Path artifacts | Out-Null
+          Compress-Archive -LiteralPath $files -DestinationPath artifacts/Dimobox-Verification-Windows-x64.zip
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-x64
+          path: artifacts/Dimobox-Verification-Windows-x64.zip
+          if-no-files-found: error
+
+  android:
+    name: Android ARM64 debug APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK packages
+        run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0' 'ndk;26.1.10909125' 'cmake;3.22.1'
+
+      - name: Build APK from the checked-out source
+        working-directory: DimoboxAndroid
+        run: |
+          java -classpath gradle/wrapper/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain --no-daemon assembleDebug -Pabis=arm64-v8a -PverificationBuild
+          mkdir -p ../artifacts
+          cp app/build/outputs/apk/debug/app-debug.apk ../artifacts/Dimobox-Verification-Android-arm64-debug.apk
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: android-arm64
+          path: artifacts/Dimobox-Verification-Android-arm64-debug.apk
+          if-no-files-found: error
+
+  attest:
+    name: Attest verification builds
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [windows, android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: verified
+          merge-multiple: true
+
+      - name: Publish build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: |
+            verified/Dimobox-Verification-Windows-x64.zip
+            verified/Dimobox-Verification-Android-arm64-debug.apk
+
+      - name: Produce SHA-256 checksums
+        working-directory: verified
+        run: sha256sum Dimobox-Verification-Windows-x64.zip Dimobox-Verification-Android-arm64-debug.apk > SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: verified-downloads
+          path: verified/
+          if-no-files-found: error

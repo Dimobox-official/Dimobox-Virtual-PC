@@ -13,7 +13,10 @@
 #include <string>
 #include <vector>
 
+#if __has_include("BakedFonts.h")
 #include "BakedFonts.h"
+#define DIMOBOX_HAS_BAKED_FONTS 1
+#endif
 
 // задаёт приложение (AndroidMain.cpp)
 std::string gDimoboxDataDir;
@@ -282,6 +285,7 @@ unsigned long GetNetworkParams(FIXED_INFO* info, uint32_t* size)
 }
 
 
+#ifdef DIMOBOX_HAS_BAKED_FONTS
 // шрифты, снятые с Windows (BakedFonts.h, генерирует DimoboxCore.exe --bake-fonts)
 // маски текста заставки (Segoe UI)
 const uint8_t* PcBakedLogoText(size_t& size)
@@ -306,6 +310,24 @@ void PcBakedScreenFont(std::vector<uint8_t>& font, int height)
 
     font.assign(src, src + 256 * height);
 }
+#else
+// The public build uses the existing built-in GUI and screen font fallbacks.
+const uint8_t* PcBakedLogoText(size_t& size)
+{
+    size = 0;
+    return nullptr;
+}
+
+const uint8_t* PcBakedGuiFont(int)
+{
+    return nullptr;
+}
+
+void PcBakedScreenFont(std::vector<uint8_t>&, int)
+{
+    // Lang::ScreenFont already seeded the buffer with the built-in PC font.
+}
+#endif
 
 
 // графическая оболочка DimoboxOS (зелёная) работает через окно SDL — на Android её нет, Dimobox Core GUI есть
