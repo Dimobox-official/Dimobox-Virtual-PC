@@ -1,24 +1,20 @@
-# Как проверить сборку / Verify a build
+# Verify a build
 
-Откройте [Build and verify](https://github.com/Dimobox-official/Dimobox-Virtual-PC/actions/workflows/build.yml) и выберите успешный запуск ветки main. На странице показан точный коммит, использованный для сборки. Артефакт **verified-downloads** содержит Windows ZIP, отладочный APK для ARM64 и SHA256SUMS.txt. GitHub может потребовать вход в аккаунт для скачивания артефактов Actions.
+Download the files from the [verification prerelease](https://github.com/Dimobox-official/Dimobox-Virtual-PC/releases/tag/verification-2026-12-14-a0b082d). To find later builds, open [Build and verify](https://github.com/Dimobox-official/Dimobox-Virtual-PC/actions/workflows/build.yml), select a successful main run, and download **verified-downloads**. Each run lists its source commit and test logs. GitHub may require an account to download Actions artifacts.
 
-Распакуйте архив артефакта Actions. Проверяйте аттестацию для конкретного файла внутри него:
+If you downloaded the Actions artifact, extract its outer archive first. Verify each exact file with GitHub CLI:
 
     gh attestation verify Dimobox-Verification-Windows-x64.zip --repo Dimobox-official/Dimobox-Virtual-PC
     gh attestation verify Dimobox-Verification-Android-arm64-debug.apk --repo Dimobox-official/Dimobox-Virtual-PC
 
-Для обычной проверки SHA-256 в PowerShell:
+To check a SHA-256 digest with PowerShell:
 
     Get-FileHash -Algorithm SHA256 .\Dimobox-Verification-Android-arm64-debug.apk
 
-Сравните строку с SHA256SUMS.txt из того же запуска. Аттестация связывает файл с репозиторием, коммитом и процессом сборки. Журнал автоматических тестов доступен в том же запуске.
+Compare the digest with SHA256SUMS.txt from the same run or verification release. The attestation links each file to the repository, commit, and build workflow.
 
-## Что входит в проверочные сборки
+## What the verification builds contain
 
-- Windows ZIP содержит эмулятор, менеджер ВМ и SDL2. Для этой сборки VirGL и установщик MSI не включены. В CI запускаются тесты ядра ПК.
-- Android APK предназначен для ARM64, использует отладочную подпись и отдельный идентификатор com.dimobox.verification. В нём используются встроенные растровые шрифты. Оформление и часть гостевых шрифтов могут отличаться.
-- Файлы из прежних GitHub Releases относятся к прежним сборкам. Используйте аттестацию только для файлов, опубликованных проверочным запуском Actions.
-
-## English summary
-
-Open the [Build and verify workflow](https://github.com/Dimobox-official/Dimobox-Virtual-PC/actions/workflows/build.yml), select a successful main run, and download **verified-downloads**. Verify the inner files with the GitHub CLI commands above. The Windows ZIP is a verification build without VirGL or an MSI. The ARM64 APK uses a debug signature and a separate application ID. Provenance for these files applies to the matching workflow run.
+- The Windows ZIP includes the emulator, VM manager, and SDL2. It builds without VirGL or an MSI installer. The workflow runs PC core regression tests.
+- The ARM64 APK uses debug signing, the separate application ID com.dimobox.verification, and built-in bitmap fonts. Some UI and guest fonts may look different.
+- Attestations apply to the exact verification files produced by the matching Actions run.

@@ -1,34 +1,25 @@
-Гостевые дополнения Dimobox Virtual PC
-=====================================
+Dimobox Virtual PC Guest Additions
+==================================
 
-DimoboxTools.exe — одна программа для Windows 95, 98, ME, 2000, XP, Vista, 7, 8, 10, 11.
-Сама определяет систему и ставит подходящий драйвер.
+DimoboxTools.exe supports Windows 95, 98, ME, 2000, XP, Vista, 7, 8, 10, and 11. It detects the guest operating system and installs the matching driver.
 
-Что делает
-- Часы: после быстрого старта (восстановления снимка) время в Windows само
-  становится правильным за 1-2 секунды.
-- Размер экрана: потяните окно эмулятора или разверните его — разрешение Windows
-  подстроится под окно (на телефоне — под экран). Если видеодрайвер знает только
-  список режимов, выбирается самый большой режим, который помещается в окно.
-- Видеодрайвер (нужна видеокарта «VMware SVGA 3D» в настройках машины):
-    Windows Vista, 7 — ускорение 3D: Direct3D 9 и OpenGL (игры уровня Half-Life 2);
-    Windows 8, 10, 11 — драйвер и любые разрешения; Direct3D пока программный
-      (WARP), аппаратного 3D ещё нет;
-    Windows XP, 2000 — драйвер 2D и любые разрешения; 3D пока нет;
-    Windows 95, 98, ME — драйвер из папки WIN9X ставится вручную (см. ниже).
+Features
 
-- Ускорение Windows (спрашивается при установке, или DimoboxTools.exe /optimize):
-  отключает анимации, индексацию, Superfetch, телеметрию, плановые задачи,
-  автообновления и, если Windows позволит, Защитник. Только в этой машине.
+- Clock synchronization: with quick start enabled, Windows corrects its clock within 1–2 seconds of restoring a snapshot.
+- Dynamic resolution: resize or maximize the emulator window and Windows adjusts its resolution. On phones it follows the screen size. If the driver only supports a list of modes, it uses the largest mode that fits.
+- Video driver, with VMware SVGA 3D selected in the VM settings:
+  - Windows Vista and 7: Direct3D 9 and OpenGL 3D acceleration for games such as Half-Life 2.
+  - Windows 8, 10, and 11: display driver and flexible resolutions. Direct3D uses software rendering through WARP.
+  - Windows XP and 2000: 2D driver and flexible resolutions.
+  - Windows 95, 98, and ME: install the driver from the WIN9X folder manually.
+- Optional Windows optimization is available during setup or through DimoboxTools.exe /optimize. It can disable animations, indexing, Superfetch, telemetry, scheduled tasks, automatic updates, and Defender where the guest OS allows this. The changes apply inside the guest VM.
 
-Как поставить
-1. Вставьте этот диск (Dimobox-GuestAdditions.iso) в машину.
-2. Откройте диск D: и запустите DimoboxTools.exe
-   (Windows 10/11/7/XP — от имени администратора).
-3. Появится сообщение об установке. Перезагрузите машину, если об этом просят.
+Installation
 
-TEST3D.exe — проверка 3D: разноцветный треугольник и название видеокарты.
-Удаление: DimoboxTools.exe /uninstall (Пуск -> Выполнить).
+1. Insert Dimobox-GuestAdditions.iso into the virtual machine.
+2. Open drive D: and run DimoboxTools.exe. Use administrator rights on Windows XP, 7, 10, and 11.
+3. Restart the guest if prompted.
 
-Папка WIN9X — видеодрайвер для Windows 95/98/ME (любые разрешения, 32 бита),
-инструкция — WIN9X\README_RU.txt. При установке драйвера укажите папку D:\WIN9X.
+TEST3D.exe draws a multicolored triangle and shows the graphics adapter name. To uninstall, run DimoboxTools.exe /uninstall from Start > Run.
+
+The WIN9X folder contains the Windows 95/98/ME video driver for 32-bit color and flexible resolutions. See WIN9X\README_RU.txt and specify D:\WIN9X when installing the driver.

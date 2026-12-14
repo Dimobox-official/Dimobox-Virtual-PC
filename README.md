@@ -1,42 +1,43 @@
 # Dimobox Virtual PC
 
-Эмулятор ПК x86 / x86-64 для Windows и Android: запускает DOS, Windows 95–11, Linux.
-PC emulator (x86 / x86-64) for Windows and Android: runs DOS, Windows 95–11 and Linux.
+An x86/x86-64 PC emulator for Windows and Android that runs DOS, Windows 95–11, and Linux.
 
-**14 декабря 2026 года** исходный код Dimobox Virtual PC для Windows и Android опубликован под [лицензией MIT](LICENSE). Готовые сборки доступны во вкладке **Releases**.
-The Dimobox Virtual PC source code for Windows and Android was published on **December 14, 2026** under the [MIT license](LICENSE). Prebuilt versions are available under **Releases**.
+The source code was published on **December 14, 2026** under the [MIT license](LICENSE). Prebuilt packages are available from [Releases](../../releases).
 
-## Скачать / Download
-- Windows 10/11 x64: `Dimobox-Virtual-PC-<версия>-x64.msi` (установщик) или `...-portable-x64.zip` (без установки)
-- Android (ARM64): `Dimobox-Virtual-PC-<версия>-android.apk`
+## Downloads
 
-## Проверка и безопасность / Verification and security
+- Windows 10/11 x64: the `Dimobox-Virtual-PC-<version>-x64.msi` installer or the `...-portable-x64.zip` portable package.
+- Android ARM64: `Dimobox-Virtual-PC-<version>-android.apk`.
 
-- [Сборки из публичных исходников и их проверка / Verify a build](VERIFY.md)
-- [Разрешения и сетевой доступ / Permissions and networking](PRIVACY.md)
-- [Приватные сообщения об уязвимостях / Report a vulnerability](SECURITY.md)
+## Verification and security
 
-## Сборка из исходников
+- [Verify a build](VERIFY.md)
+- [Permissions, networking, and data](PRIVACY.md)
+- [Report a vulnerability privately](SECURITY.md)
 
-Для Windows установите SDL2, например через vcpkg командой vcpkg install sdl2:x64-windows. Откройте DimoboxCore.slnx в Visual Studio 2026 с компонентами C++ для настольных приложений и соберите конфигурацию Release | x64. Для проверки запустите собранный DimoboxCore.exe с аргументом --test-pc. Поддержка VirGL в Windows включается, когда в third_party/lib/win64 есть обе статические библиотеки virgl.lib и epoxy.lib. Исходники этих зависимостей лежат в third_party/src.
+## Build from source
 
-Для Android см. [инструкцию сборки](DimoboxAndroid/README.md).
+On Windows, install SDL2, for example with `vcpkg install sdl2:x64-windows`. Open `DimoboxCore.slnx` in Visual Studio 2026 with the Desktop Development with C++ workload and build **Release | x64**. Run `DimoboxCore.exe --test-pc` to test the emulator.
 
-В этом дереве опубликован снимок исходников. Соответствие конкретному архиву из Releases нужно проверять отдельно.
+Windows VirGL support is enabled when both `virgl.lib` and `epoxy.lib` are available in `third_party/lib/win64`. Their source is in `third_party/src`.
 
-## Возможности
-- JIT-ускорение на ARM64 (телефоны) и аппаратная виртуализация VT-x на ПК
-- Многоядерность (SMP), сеть с NAT, звук (Sound Blaster 16, AC'97, Intel HD Audio)
-- Своя 3D-видеокарта Dimobox GPU (Direct3D 9 в Windows 7)
-- Быстрый старт со снимка, общие папки, гостевые дополнения
+For Android, see the [build instructions](DimoboxAndroid/README.md).
 
-## Правила для форков / Fork attribution
+This repository contains a source snapshot. See the [verification guide](VERIFY.md) to check which commit produced a specific verification build.
 
-Если публикуете изменённую версию, укажите в README и описании выпуска, что это **модифицированный форк Dimobox Virtual PC**. Назовите автора оригинального проекта — **Dimobox** — и дайте ссылку на [оригинальный репозиторий](https://github.com/Dimobox-official/Dimobox-Virtual-PC). [Правила и пример подписи для форков](CONTRIBUTING.md).
+## Features
 
-Label modified releases as a **modified fork of Dimobox Virtual PC**, credit **Dimobox** as the original developer, and link to the [upstream repository](https://github.com/Dimobox-official/Dimobox-Virtual-PC). See [fork attribution guidelines](CONTRIBUTING.md).
+- ARM64 JIT acceleration and VT-x hardware virtualization on supported PCs
+- Multiprocessor guests (SMP), NAT networking, Sound Blaster 16, AC'97, and Intel HD Audio
+- Dimobox GPU with Direct3D 9 support in Windows 7
+- Quick start from a saved state, shared folders, and guest additions
 
-## Автор
-- Telegram: https://t.me/dimobox_official
-- YouTube: https://youtube.com/@dimabox_tests
-- Поддержать автора / Support: https://boosty.to/dimobox
+## Fork attribution
+
+Label modified releases as a **modified fork of Dimobox Virtual PC**. Credit **Dimobox** as the original developer and link to the [upstream repository](https://github.com/Dimobox-official/Dimobox-Virtual-PC). See the [fork attribution guidelines](CONTRIBUTING.md).
+
+## Author
+
+- [Telegram](https://t.me/dimobox_official)
+- [YouTube](https://youtube.com/@dimabox_tests)
+- [Support the author](https://boosty.to/dimobox)

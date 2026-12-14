@@ -1,18 +1,18 @@
-# Dimobox для Android
+# Dimobox for Android
 
-Ядро C++ используется также в версии для Windows. Android-приложение на Kotlin передаёт изображение, звук и ввод между эмулятором и системой через JNI.
+The Android and Windows builds share the C++ emulator core. The Android app uses Kotlin and exchanges video, audio, and input with the emulator over JNI.
 
-## Сборка
+## Build
 
-Требуются JDK 17, Android SDK 34, NDK 26.1.10909125 и CMake 3.22.1. Настройте Android SDK в Android Studio или через переменную среды ANDROID_HOME.
+Install JDK 17, Android SDK 34, NDK 26.1.10909125, and CMake 3.22.1. Set the SDK location in Android Studio or through the ANDROID_HOME environment variable.
 
-По умолчанию используются встроенные растровые шрифты. Для локальной сборки с масками системных шрифтов сгенерируйте заголовок отдельно. Из корня репозитория запустите собранный для Windows эмулятор с аргументом:
+The build uses built-in bitmap fonts by default. To use locally generated font masks, run the Windows build from the repository root:
 
     DimoboxCore.exe --bake-fonts DimoboxAndroid/app/src/main/cpp/BakedFonts.h
 
-Затем выполните из папки DimoboxAndroid:
+From the DimoboxAndroid directory, run:
 
     .\gradlew.bat assembleDebug
     .\gradlew.bat assembleRelease
 
-APK появятся в app/build/outputs/apk/. Сборка из этого дерева использует отладочную подпись. Гостевой ISO с дополнениями используется при наличии файла build/bin/Dimobox-GuestAdditions.iso в корне репозитория.
+You can find the APKs in app/build/outputs/apk/. This source tree uses debug signing. If build/bin/Dimobox-GuestAdditions.iso is available at the repository root, the APK also includes the guest additions ISO.
