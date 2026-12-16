@@ -37,7 +37,7 @@ public:
 
     bool Handles(uint16_t port) const
     {
-        return (port >= base && port < base + 0x0C) || (port >= base + 0x20 && port < base + 0x24) || port == 0xB2;
+        return (port >= base && port < base + 0x0C) || (port >= base + 0x20 && port < base + 0x24) || port == 0xB2 || port == 0xB3;
     }
 
     uint32_t Read(uint16_t port, int bytes);
@@ -59,6 +59,9 @@ public:
     uint16_t cnt = 0;
     uint16_t gpeSts = 0;
     uint16_t gpeEn = 0;
+
+    // APM/SMI статус (порт B3h): прошивка ждёт 0 после команды в B2h
+    uint8_t smiSts = 0;
 
 
 private:
@@ -82,6 +85,9 @@ public:
     // снимок состояния (PcSnapshot.cpp): сохранить или восстановить поля
     void Snapshot(PcState& s);
     explicit PcLapic(PcMachine& machine) : m(machine) {}
+
+    // номер процессора (он же APIC ID)
+    int index = 0;
 
     void Reset();
 
@@ -112,6 +118,15 @@ public:
 
     int Acknowledge();
 
+    // SMP: прерывание доступно с учётом TPR, приоритета ISR и включения; пересчитать (флаг pending — подсказка)
+    bool Deliverable() { Recompute(); return pending; }
+
+    // SMP: адресация процессора — логическое назначение (DFR flat/cluster и LDR), физическое (APIC ID)
+    bool MatchLogical(uint8_t dest) const;
+
+    // TPR для выбора процессора в режиме lowest priority
+    uint32_t Tpr() const { return tpr; }
+
     // прерывания 8259 идут процессору (APIC выключен или LINT0 = ExtINT)
     bool PicRouted() const { return picRouted; }
 
@@ -130,9 +145,9 @@ public:
     std::string Debug()
     {
         char t[200];
-        std::snprintf(t, sizeof(t), "tpr %02X svr %03X lvtT %05X init %08X cur %08X div %X irr %d isr %d lint0 %05X armed %d pend %d msr %llX",
+        std::snprintf(t, sizeof(t), "tpr %02X svr %03X lvtT %05X init %08X cur %08X div %X irr %d isr %d lint0 %05X armed %d pend %d msr %llX ldr %08X dfr %08X",
             tpr, svr, lvtTimer, initialCount, CurrentCount(), divideConfig, Highest(irr), Highest(isr), lint0, timerArmed ? 1 : 0,
-            pending ? 1 : 0, (unsigned long long)baseMsr);
+            pending ? 1 : 0, (unsigned long long)baseMsr, ldr, dfr);
         return t;
     }
 

@@ -12,3 +12,9 @@ void PcJitStatOp64(int code, bool fromFail = false);
 
 // то же для 64-битного режима
 int PcJit64RandomTest(int iterations, bool verbose);
+
+// то же в режиме совместимости long mode (32-битный код WOW64: CS 32 бита при EFER.LMA)
+int PcJitCompatRandomTest(int iterations, bool verbose);
+
+// то же для 16-битного защищённого режима с сегментами (загрузчик Windows)
+int PcJit16RandomTest(int iterations, bool verbose);

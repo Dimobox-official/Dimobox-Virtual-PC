@@ -1,0 +1,264 @@
+[PASS] lang: ToScreen(Hauptmenu) = Hauptmen�
+[PASS] lang 1: BIOS words without '?': ��������室���⪨� ���
+[PASS] lang 2: BIOS words without '?': ����������������⪨� ���
+[PASS] lang 3: BIOS words without '?': Hauptmen�BeendenFestplatte
+[PASS] lang 4: BIOS words without '?': PrincipalQuitterDisque dur
+[PASS] lang 5: BIOS words without '?': PrincipalSalirDisco duro
+[PASS] lang 6: BIOS words without '?': PrincipalSairDisco r�gido
+[PASS] lang 7: BIOS words without '?': Gl�wneZakonczDysk twardy
+[PASS] lang 8: BIOS words without '?': Ana�ikisSabit disk
+USB passthrough model: 24 passed, 0 failed
+[PASS] USB: passthrough descriptors, control and bulk transactions
+[PASS] PPP: negotiation, framing, authentication and bidirectional IPv4
+[PASS] COM2: BIOS reports second UART, no duplicate NAT NIC
+[PASS] COM2: divisor latch
+[PASS] COM2: diagnostic loopback and line status
+[PASS] COM2: 16550A receive interrupt and Hayes initialization
+[PASS] COM2: numeric Hayes result
+[PASS] COM2: only local virtual number 555 can connect
+[PASS] COM2: carrier then LCP, isolated from COM1 log
+[PASS] COM2: serial LCP and IPCP followed by NAT gateway ICMP echo
+[PASS] COM2: DTR closes PPP
+[PASS] COM2: network disabled
+[PASS] ISA machine: PCI enumeration and bus master disabled
+[PASS] ISA machine: legacy devices selected
+[PASS] ISA SB16 DSP reset reply
+[PASS] ISA SCSI routed to ports: DMA6 / IRQ11 / ID7
+[PASS] ISA SB16: DMA6 reserved for AHA, allow DMA3/7 and IRQ7
+[PASS] ISA SB16: mixer reset preserves selected IRQ
+[PASS] ISA SB16: DSP reset discards pending IRQ and queued PCM
+[PASS] legacy VM configuration roundtrip
+[PASS] Win98: shared HDD on primary IDE slave, CD alone on secondary
+[PASS] snapshot: restore primary shared disk
+[PASS] IDE: ATAPI signature/error isolated from shared HDD after SRST
+[PASS] IDE: shared FAT partition readable behind CD master, DRQ cannot be redirected
+[PASS] IDE: read ISO after shared HDD without remounting
+[PASS] INT13: drive 88h (SCSI ID6) reads sixteen sectors in one operation
+[PASS] snapshot: repeat SCSI save, keep shared folder and restore slave status
+[PASS] snapshot: v8 without ATA extension uses secondary slave
+[PASS] real: mov/add ax
+[PASS] real: add al carry and zero
+[PASS] real: sub overflow
+[PASS] real: 32-bit operand prefix
+[PASS] real: [bx+si+disp8] addressing
+[PASS] real: call/ret
+[PASS] real: mul/div
+[PASS] real: rep movsb
+[PASS] real: repne scasb
+[PASS] real: rol al,1
+[PASS] real: daa
+[PASS] real: divide error -> INT 0
+[PASS] real: UD2 -> INT 6
+[PASS] real: cpuid leaf 0
+[PASS] real: bsf/bswap/xadd
+[PASS] real: A20 gate via port 92h
+[PASS] bios: INT 10h teletype
+[PASS] bios: keyboard IRQ1 -> INT 16h
+[PASS] bios: INT 15h AH=88h
+[PASS] bios: INT 15h E820
+[PASS] bios: INT 1Ah RTC time
+[PASS] bios: timer IRQ0 advances ticks
+[PASS] 8042: self test
+[PASS] disk: temporary images created
+[PASS] disk: INT 13h read floppy
+[PASS] disk: INT 13h AH=08h floppy
+[PASS] disk: INT 13h AH=42h LBA read
+[PASS] ata: PIO read sector
+[PASS] ata: IDENTIFY sector count
+[PASS] pm: switch to 32-bit protected mode
+[PASS] pm: rep movsd across pages
+[PASS] pm: rep movsb overlap replicates byte
+[PASS] pm: rep stosw
+[PASS] pm: interruptible rep stosb to VRAM
+[PASS] pm: rep movsd RAM to VRAM across pages
+[PASS] pm: rep stosw and resumed stosb to VRAM
+[PASS] pm: rep stosb honors Cirrus address shift
+[PASS] paging: linear 400000h maps to physical 100000h
+[PASS] paging: #PF with CR2 and error code
+[PASS] pm: ring 3 -> ring 0 via gate and TSS stack
+[PASS] v86: INT with IOPL 0 traps to #GP
+[PASS] pm: hardware task switch
+[PASS] fpu: fld1 + fld1 = 2 (fistp)
+[PASS] fpu: fsqrt(2)
+[PASS] fpu: fcompp + fnstsw ax + sahf
+[PASS] fpu: fild / fimul / fistp (-7 * 6)
+[PASS] fpu: 80-bit store/load of pi
+[PASS] fpu: fnsave / frstor
+[PASS] fpu: masked divide by zero gives infinity
+[PASS] fpu: fsincos and fcomi
+[PASS] fpu: CPUID reports FPU
+[PASS] fpu: CR0.EM raises #NM
+[PASS] vga: mode 12h planar write mode 0
+[PASS] vga: INT 10h put/get pixel in mode 12h
+[PASS] vga: mode 12h frame 640x480 with palette
+[PASS] vga: INT 10h AX=1002h sets all palette registers
+[PASS] vga: text font loaded by the guest through plane 2 is used on screen
+[PASS] vga: OUTSW remaps the font plane before the next memory write
+[PASS] vga: direct CRTC 8x8 font shows row 50 without a BIOS mode change
+[PASS] vga: write mode 2 with bit mask
+[PASS] vga: teletype in mode 12h
+[PASS] vga: mode 13h still linear
+[PASS] vga: back to text mode 3
+[PASS] vesa: controller and mode information
+[PASS] vesa: 800x600x32 linear frame buffer
+[PASS] vhd: dynamic image created and opened (8 MB)
+[PASS] vhd: block allocated on write, data survives reopen
+[PASS] vhd: fixed image read
+[PASS] atapi: ATA IDENTIFY aborted with ATAPI signature
+[PASS] atapi: IDENTIFY PACKET DEVICE
+[PASS] atapi: PACKET READ(10) of one 2048-byte sector
+[PASS] eltorito: boot from ISO (no emulation) and INT 13h AH=42h read
+[PASS] eltorito: boot from ISO with 1.44 MB floppy emulation
+[PASS] eltorito: demo CD (ISO) boots and runs the demo
+[PASS] mouse: BIOS INT 15h C2h services and IRQ12 callback (DOS drivers)
+[PASS] mouse: BIOS mouse works after DOS moves the EBDA (40:0E, Windows 98 Setup)
+[PASS] mouse: PS/2 enable and movement packet
+[PASS] fat: FAT12 floppy volume
+[PASS] fat: write file, make folder, multi-cluster file read back
+[PASS] fat: delete file and empty folder
+[PASS] fat: FAT16 partition found through the MBR
+[PASS] fat: format 64 MB disk as FAT16 and use it
+[PASS] fat: format 1024 MB disk as FAT32 and use it
+[PASS] core: shell lists floppy and hard disk drives
+[PASS] core: copy between drives, wildcards, md, type
+[PASS] core: HELLO.COM written by example runs with INT 21h
+[PASS] core: mode 80x50 text console
+[PASS] core: DimoboxOS commands devices, write, cat
+[PASS] core: asm builds a DimoboxOS program and run executes it (DEXE engine)
+[PASS] gui: File Manager opens in VESA 800x600x32 with C: and A: panels
+[PASS] gui: F7 creates a folder
+[PASS] gui: F5 copies the selected file to the other panel's drive
+[PASS] gui: PS/2 mouse moves the cursor
+[PASS] gui: Notepad edits and saves C:\MEMO.TXT
+[PASS] gui: floating console runs shell commands
+[PASS] gui: Minesweeper opens an empty area
+[PASS] gui: Music plays melodies (HD Audio or PC speaker)
+[PASS] gui: Browser shows HTML text and links without scripts and styles
+[PASS] gui: browser preserves Unicode and inline punctuation, reads quoted attributes and resolves base URL
+[PASS] gui: Browser decodes &amp; in links and follows <meta refresh>
+[PASS] gui: Browser buttons work with the mouse after many pages
+[PASS] gui: Browser scrolls with the mouse wheel and the scrollbar thumb
+[PASS] gui: taskbar and windows on the desktop
+[PASS] gui: Calculator and desktop with icons
+[PASS] boot: no bootable device screen with F1 / DEL hints
+[PASS] boot: F1 opens Dimobox Core
+[PASS] boot: logo for the set time, then boots the OS
+[PASS] demo: floppy image created
+[PASS] demo: boots from floppy, BIOS output and FPU result
+[PASS] demo: VGA 640x480x16 color bars
+[PASS] demo: VESA 1024x768x8 through 64 KB banks
+[PASS] demo: protected mode with paging
+[PASS] demo: timer interrupts in protected mode (00000008)
+[PASS] boot: empty hard disk first (MBR calls INT 18h) falls through to the floppy
+[PASS] usb disk: BOT/SCSI INQUIRY, UNIT ATTENTION, READ CAPACITY, READ(10) >64K, WRITE(10), range error ()
+[PASS] usb disk: 4K blocks (partial read, read-modify-write), read-only drive refuses writes
+[PASS] usb disk: empty C: falls through to the USB flash drive; it boots as 80h, C: becomes 81h; read-only writes stay in memory
+[PASS] boot: Windows 9x MSDOS.SYS gets Logo=0 (animated logo blacks out the desktop)
+[PASS] bios setup: mouse cursor appears on movement, click opens a tab
+[PASS] shared folder: virtual FAT32 over a host folder, long names, guest changes copied back, same disk reused
+[PASS] vesa: 16:9 mode 1280x720x32 (161h) can be set
+[PASS] video: PCI BAR probe keeps VRAM away from APIC and BIOS
+[PASS] video: 512 MiB BAR0 at C0000000, PCI size probe and restore
+[PASS] video: valid 512 MiB BAR relocation still moves VRAM
+[PASS] vesa: 512 MiB and mode 178h advertised by INT 10h
+[PASS] vesa: mode 178h reports 3392x2400x32 and matching BAR0
+[PASS] vesa: 3392x2400x32 first and last displayed pixels
+[PASS] video: 512 MiB aperture ends before E0000000
+[PASS] net: RTL8139 EEPROM MAC, transmit, receive ring with CRC, DHCP offer broadcast
+[PASS] net: second network card (rtl8139) in slot 9 with its own MAC
+[PASS] net: second network card (e1000) in slot 9 with its own MAC
+[PASS] net: e1000 PCI ID, EEPROM (EERD and bit-banged), transmit ring, receive ring, DHCP offer
+[PASS] hda: ICH6 PCI, reset, CORB/RIRB and immediate codec verbs, output stream IOC and audio
+[PASS] usb: EHCI PCI, port reset, GET_DESCRIPTOR via async QH/qTD, SET_ADDRESS, bulk IN, detach
+[PASS] usb: touch screen + accelerometer HID (descriptors, mouse fallback, multitouch, sensor, hot plug)
+[PASS] ide: bus master DMA reads a sector through the PRD table (PIIX4 BAR4)
+[PASS] cpu: 32-bit fast path (MOVZX/MOVSX, ADD/DEC/JNZ, CALL/RET, PUSH/POP, LEA, ALU with memory)
+[PASS] jit: self-modifying code in a translated page is seen on the next call
+[PASS] jit: 16-bit real-mode code gives the same registers, flags and memory as the interpreter
+[PASS] snapshot: sparse RAM restores zero gaps and a partial last page
+[PASS] snapshot: reject wrong page count before writing RAM
+[PASS] snapshot: reject truncated RAM terminator
+[PASS] COM1: baud divisor survives snapshot restore
+[PASS] COM1: guest output and UART loopback
+[PASS] snapshot: save, run further, restore — memory, registers and EIP come back
+[PASS] ddi: create 300 GB image
+[PASS] ddi: empty image is small
+[PASS] ddi: cache windows, crossing writes, eviction and reopen preserve bytes
+[PASS] ddi: write, reopen, read back; empty blocks are zero
+[PASS] ddi: only touched blocks take space
+[PASS] ata: LBA48 READ SECTORS EXT beyond 128 GB
+[PASS] ata: IDENTIFY reports LBA48 size
+[PASS] disk: GPT header, CRC32 and backup table
+[PASS] disk: GPT + FAT32 volume read/write
+[PASS] disk: MBR partition
+[PASS] disk: MBR + FAT16 volume read/write
+[PASS] disk: MBR partition for NTFS (type 07h)
+[PASS] memory: 3 GB guest RAM
+[PASS] bios: boot option #1..#3 order
+[PASS] rtc: guest sets the VM clock (time offset)
+[PASS] rtc: Setup time offset moves the VM date
+[PASS] secure boot: unknown boot loader is refused
+[PASS] secure boot: enrolled boot loader starts
+[PASS] core: text modes 132x50 and 128x48
+[PASS] bios rom: external image at F0000 and under 4 GB, VGA option ROM
+[PASS] bios rom: external BIOS runs from F000:FFF0 and uses INT 10h
+[PASS] dma: 8237 address and page registers
+[PASS] p6: CPUID family 6 with PAE, SEP, FXSR
+[PASS] p6: PAE paging with 4 KB and 2 MB pages
+[PASS] p6: SYSEXIT to ring 3 and SYSENTER back
+[PASS] p6: FXSAVE / FXRSTOR
+[PASS] memory: 16 GB guest RAM (3 GB low + 13 GB above 4 GB)
+[PASS] p6: PAE 36-bit page above 4 GB (8 GB physical)
+[PASS] bios: E820 reports memory above 4 GB
+[PASS] p6: NX (EFER.NXE) blocks execution, #PF with I/D bit
+[PASS] pci: 440FX bridge, PIIX4 IDE, PCI BIOS find device
+[PASS] sse: MOVUPS, ADDPS, MOVDQA, PADDD, MOVD, CVTTSS2SI, COMISS
+[PASS] sse: CPUID reports SSE/SSE2 when enabled for the VM
+[PASS] acpi: RSDP, RSDT, FADT, MADT, DSDT with valid checksums
+[PASS] acpi: DSDT AML structure (\_PR, \_S5, \_SB.PCI0 with ISA devices)
+[PASS] acpi: PM timer 3.58 MHz and ACPI enable via SMI_CMD
+[PASS] acpi: S5 sleep state powers the machine off
+[PASS] apic: I/O APIC routes IRQ 1 to the local APIC (vector 41h), EOI
+[PASS] apic: local APIC timer interrupt (vector 42h)
+[PASS] apic: CPUID APIC bit and IA32_APIC_BASE MSR
+[PASS] mmx: MOVQ, PADDW, PMULLW, PSRLQ, MOVD, EMMS
+[PASS] mmx: PXOR, PAND, POR, PANDN
+[PASS] hpet: 10 MHz counter and comparator interrupt through the I/O APIC
+[PASS] ahci: IDENTIFY and READ DMA EXT through the command list and PRDT
+[PASS] sb16: DSP reset, version 4.05, 8-bit DMA playback with IRQ 5
+[PASS] opl2: AdLib detection timers and FM note output
+[PASS] opl3: chip detection and note on the second register bank
+[PASS] vga: Bochs DISPI mode 800x600x32 (for UEFI and drivers)
+[PASS] fw_cfg: signature and data port
+[PASS] net: NE2000 PROM MAC, transmit, NAT answers ARP for the gateway
+[PASS] net: NAT TCP connection from the guest to a host server, data both ways
+[PASS] lang: every UI string in every language maps to the screen font without '?'
+[PASS] virtio-gpu: display info, 2D resource, transfer and scanout
+[PASS] VMware SVGA II: mode set, FIFO rect copy and fence
+[PASS] floppy: дисковод с линией смены
+[PASS] floppy: смены не было
+[PASS] floppy: смена носителя видна гостю
+[PASS] floppy: флаг смены сброшен
+[PASS] floppy: пустой дисковод
+[PASS] floppy: привод есть, носителя нет
+[PASS] Dimobox GPU: guest sets mode, ring FILL/COPY/BLIT/FENCE, frame matches
+[PASS] Dimobox GPU 3D: ring SVGA3D surface/DMA/clear/triangle/present, frame matches
+[PASS] Dimobox GPU 3D: PRESENT clips a negative destination
+[PASS] Dimobox GPU 3D: vs_2_0 triangle clockwise with back-face culling stays visible
+[PASS] Dimobox GPU 3D: TEXCOORD4 and negative wrap on 3x1 texture
+[PASS] Dimobox GPU 3D: mirror at negative U
+[PASS] Dimobox GPU 3D: bilinear filtering across wrap seam
+[PASS] Dimobox GPU 3D: second stage adds COLOR1 without SPECULARENABLE
+[PASS] Dimobox GPU 3D: masked write preserves red and blue
+[PASS] x64: real mode -> long mode (PAE, EFER.LME, CR0.PG, far jump to 64-bit code)
+[PASS] x64: 64-bit registers, REX, R8-R15, LEA with SIB, PUSH/POP
+[PASS] x64: RIP-relative addressing
+[PASS] x64: 64-bit DIV, moffs64 store, 4-level paging with a high (kernel) address
+[PASS] x64: SYSCALL to LSTAR with return address in RCX
+[PASS] x64: INT through a 16-byte IDT gate and IRETQ
+[PASS] x64: page fault above 4 GB, CR2 holds the 64-bit address
+[PASS] x64: SSE with REX (XMM9) and MOVQ r64, xmm
+[PASS] x64: REP MOVSB with 64-bit RSI/RDI/RCX
+[PASS] x64: SYSRET to ring 3 and SYSCALL back to ring 0
+
+PC tests: 261 passed, 0 failed

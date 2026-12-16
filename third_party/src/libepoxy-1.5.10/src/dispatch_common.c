@@ -316,6 +316,14 @@ get_dlopen_handle(void **handle, const char *lib_name, bool exit_on_fail, bool l
         if (!load)
             flags |= RTLD_NOLOAD;
 
+#if defined(__ANDROID__)
+        /* Dimobox: 3D через Zink — EGL/GLES из своей сборки Mesa (полный путь) вместо системных */
+        if (!strcmp(lib_name, EGL_LIB) && getenv("DIMOBOX_ZINK_EGL"))
+            lib_name = getenv("DIMOBOX_ZINK_EGL");
+        else if (!strcmp(lib_name, GLES2_LIB) && getenv("DIMOBOX_ZINK_GLES"))
+            lib_name = getenv("DIMOBOX_ZINK_GLES");
+#endif
+
         *handle = dlopen(lib_name, flags);
         if (!*handle) {
             if (exit_on_fail) {

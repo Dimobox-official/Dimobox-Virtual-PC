@@ -242,6 +242,20 @@ namespace
         g.DrawLine(&pen, cx - s + k, cy + s, cx - s, cy + s);
         g.DrawLine(&pen, cx - s, cy + s, cx - s, cy + s - k);
     }
+
+    void IconCrt(Graphics& g, Pen& pen, REAL cx, REAL cy)
+    {
+        // монитор со строками развёртки
+        GraphicsPath p;
+
+        RoundRect(p, cx - 10, cy - 8, 20, 14, 2.5f);
+        g.DrawPath(&pen, &p);
+        g.DrawLine(&pen, cx - 6, cy - 4, cx + 6, cy - 4);
+        g.DrawLine(&pen, cx - 6, cy - 1, cx + 6, cy - 1);
+        g.DrawLine(&pen, cx - 6, cy + 2, cx + 6, cy + 2);
+        g.DrawLine(&pen, cx, cy + 6, cx, cy + 9);
+        g.DrawLine(&pen, cx - 4, cy + 9, cx + 4, cy + 9);
+    }
 }
 
 
@@ -458,6 +472,7 @@ void PcControlBar::Render(int w, int outH, const std::vector<Item>& items, const
         case Snapshot: IconSnapshot(g, pen, cx, cy); break;
         case Shot: IconCamera(g, pen, cx, cy); break;
         case Full: IconFull(g, pen, cx, cy); break;
+        case Crt: IconCrt(g, pen, cx, cy); break;
         default: break;
         }
 
@@ -542,6 +557,7 @@ int SaveControlBarShot(const char* path)
         { PcControlBar::Snapshot, L"", L"", true, false, true },
         { PcControlBar::Shot, L"", L"", true, false, false },
         { PcControlBar::Full, L"", L"", true, false, false },
+        { PcControlBar::Crt, L"", L"", true, false, false },
     };
 
     const int w = 1280;

@@ -1,0 +1,12 @@
+loop interpreter: 30 MIPS
+loop JIT: 258 MIPS
+JIT random test: 3000 programs, 0 mismatches
+loop64 interpreter: 13 MIPS
+loop64 JIT: 14 MIPS
+JIT 64 random test: 3000 programs, 0 mismatches
+loop16 interpreter: 39 MIPS
+loop16 JIT: 328 MIPS
+JIT 16 random test: 3000 programs, 0 mismatches
+loop (compat) interpreter: 40 MIPS
+loop (compat) JIT: 41 MIPS
+JIT random test (compat mode): 3000 programs, 0 mismatches

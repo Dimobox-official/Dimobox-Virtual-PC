@@ -96,6 +96,19 @@ namespace
             if (R(30) == 0) { B(0xF2); B((uint8_t)(0x70 + R(16))); B(1); B(0x46); return; }
             if (R(30) == 0) { const uint8_t c[] = { 0x6A, 0x00, 0xF2, 0xE8, 0x02, 0x00, 0x00, 0x00, 0xEB, 0x04, 0xF2, 0xC2, 0x04, 0x00 }; for (uint8_t v : c) B(v); return; }
 
+            // сессия 32, часть 5: 16-битные сдвиги (66 C1/D1) и D2 (r/m8, CL) — Half-Life
+            if (R(12) == 0)
+            {
+                int q = (int)R(5);
+                uint8_t sop = (uint8_t)R(8);
+                if (q == 0) { B(0x66); B(0xC1); B((uint8_t)(0xC0 | (sop << 3) | Dst())); B((uint8_t)R(34)); }
+                else if (q == 1) { B(0x66); B(0xD1); B((uint8_t)(0xC0 | (sop << 3) | Dst())); }
+                else if (q == 2) { B(0x66); B(0xC1); Mem(sop); B((uint8_t)R(20)); }
+                else if (q == 3) { B(0xD2); B((uint8_t)(0xC0 | (sop << 3) | Dst8())); }
+                else { B(0xD2); Mem(sop); }
+                return;
+            }
+
             // сессия 32: BSWAP, DIV/IDIV r32 без #DE (делитель 1..0x7FFF, EDX подготовлен), LFENCE
             if (R(20) == 0)
             {
@@ -295,6 +308,46 @@ namespace
         }
     }
 
+    // из 64-битного режима — в режим совместимости: jmp far [m16:32] на 32-битный код 08h (страницы те же, один к одному)
+    void EnterCompat(PcMachine& m)
+    {
+        EnterLong(m);
+
+        // все 4 ГБ один к одному (страницы 2 МБ): случайный код портит EBX (bswap) и обращается куда угодно — как в
+        // плоском тесте без страниц, там чтение за ОЗУ даёт FF, а не #PF (без IDT исход сбоя случаен)
+        auto put64 = [&](uint32_t a, uint64_t v) { std::memcpy(m.ram + a, &v, 8); };
+
+        for (int d = 0; d < 4; d++)
+        {
+            const uint32_t pd = d == 0 ? 0x12000u : 0x13000u + (uint32_t)(d - 1) * 0x1000u;
+
+            put64(0x11000 + d * 8, pd | 3);
+
+            for (int i = 0; i < 512; i++)
+            {
+                put64(pd + i * 8, ((uint64_t)(d * 512 + i) << 21) | 0x83);
+            }
+        }
+
+        m.cpu.FlushTlb();
+
+        const uint8_t code[] = { 0xFF, 0x2C, 0x25, 0x60, 0x7E, 0x00, 0x00 };   // 7E40h: jmp far [7E60h]
+        const uint8_t ptr[] = { 0x70, 0x7E, 0x00, 0x00, 0x08, 0x00 };          // 7E60h: 08h:7E70h
+
+        std::memcpy(m.ram + 0x7E40, code, sizeof(code));
+        std::memcpy(m.ram + 0x7E60, ptr, sizeof(ptr));
+        m.ram[0x7E70] = 0xF4;                                                    // hlt (32 бита)
+
+        PcCpu& c = m.cpu;
+        c.eip = 0x7E40;
+        c.halted = false;
+
+        for (int i = 0; i < 1000 && !c.halted; i++)
+        {
+            c.Step();
+        }
+    }
+
     struct Gen64 : Gen
     {
         explicit Gen64(uint32_t seed) : Gen(seed) {}
@@ -380,8 +433,9 @@ namespace
             if (R(24) == 0) { B(0xF2); B((uint8_t)(0x70 + R(16))); B(2); B(0xFF); B(0xC6); return; }
             if (R(24) == 0) { const uint8_t c[] = { 0x6A, 0x00, 0xF2, 0xE8, 0x02, 0x00, 0x00, 0x00, 0xEB, 0x04, 0xF2, 0xC2, 0x08, 0x00 }; for (uint8_t v : c) B(v); return; }
 
-            switch (R(98))
+            switch (R(99))
             {
+            case 98: { int s = Src64(); Rex(w, s, 0, 0); B(0x0F); B(0xC3); B((uint8_t)(0x43 | ((s & 7) << 3))); B((uint8_t)(R(32) * 8)); break; }   // MOVNTI [rbx+d], r32/r64
             case 96: case 97:
             {
                 // ROL/ROR word, включая ноль и полный оборот после маски.
@@ -538,11 +592,26 @@ namespace
             case 4: { int d = Dst64(); Rex(w, 0, 0, d); B(0x81); B((uint8_t)(0xC0 | (R(8) << 3) | (d & 7))); D(Imm()); break; }
             case 5: { int d = Dst64(); Rex(w, 0, 0, d); B(0xFF); B((uint8_t)(0xC0 | (R(2) << 3) | (d & 7))); break; }
             case 6: { int s = Src64(); Rex(w, s, 0, 0); B(0x89); B((uint8_t)(0x43 | ((s & 7) << 3))); B((uint8_t)(R(32) * 8)); break; }
-            case 7: { int d = Dst64(); Rex(w, d, 0, 0); B(0x8B); B((uint8_t)(0x43 | ((d & 7) << 3))); B((uint8_t)(R(32) * 8)); break; }
+            case 7: if (R(3) == 0)
+                {
+                    // серия MOV r64, [rbx+d] или MOV [rbx+d], r64 (слияние в JIT; иногда смещение не кратно 8)
+                    bool st = R(2) != 0;
+                    int n = 2 + (int)R(4);
+                    for (int i = 0; i < n; i++)
+                    {
+                        int r = st ? Src64() : Dst64();
+                        Rex(true, r, 0, 0); B(st ? 0x89 : 0x8B); B((uint8_t)(0x43 | ((r & 7) << 3))); B((uint8_t)(R(8) == 0 ? R(256) & 0xFC : R(24) * 8));
+                    }
+                    break;
+                }
+                { int d = Dst64(); Rex(w, d, 0, 0); B(0x8B); B((uint8_t)(0x43 | ((d & 7) << 3))); B((uint8_t)(R(32) * 8)); break; }
             case 8: { int d = Dst64(); Rex(true, 0, 0, d); B((uint8_t)(0xB8 + (d & 7))); D(rng()); D(rng()); break; }
             case 9: { int d = Dst64(), s = Src64(); Rex(w, d, s, 3); B(0x8D); B((uint8_t)(0x44 | ((d & 7) << 3))); B((uint8_t)((R(4) << 6) | ((s & 7) << 3) | 3)); B((uint8_t)Imm()); break; }
             case 10: { int d = Dst64(); Rex(true, d, 0, 0); B(0x63); B((uint8_t)(0x43 | ((d & 7) << 3))); B((uint8_t)(R(32) * 4)); break; }
-            case 11: { int s = Src64(), d = Dst64(); Rex(false, 0, 0, s); B((uint8_t)(0x50 + (s & 7))); Rex(false, 0, 0, d); B((uint8_t)(0x58 + (d & 7))); break; }
+            case 11: { int n = 1 + (int)R(5);                                                     // серия push, затем серия pop (слияние в JIT)
+                for (int i = 0; i < n; i++) { int s = Src64(); if ((s & 8) || R(2)) Rex(false, 0, 0, s); B((uint8_t)(0x50 + (s & 7))); }
+                for (int i = 0; i < n; i++) { int d = Dst64(); if ((d & 8) || R(2)) Rex(R(2) != 0, 0, 0, d); B((uint8_t)(0x58 + (d & 7))); }
+                break; }
             case 12: { int d = Dst64(); Rex(w, 0, 0, d); B(0xC1); B((uint8_t)(0xC0 | ((R(2) ? 4 : 5) << 3) | (d & 7))); B((uint8_t)(1 + R(30))); B(0x48); B(0x85); B(0xC0); break; }
             case 13: { int d = Dst64(), s = Src64(); Rex(w, d, 0, s); B(0x0F); B(0xAF); B((uint8_t)(0xC0 | ((d & 7) << 3) | (s & 7))); break; }
             case 14: { int d = Dst64(), s = Src64(); Rex(w, d, 0, s); B(0x0F); B((uint8_t)(0x40 + R(16))); B((uint8_t)(0xC0 | ((d & 7) << 3) | (s & 7))); break; }
@@ -593,6 +662,36 @@ int PcJit64RandomTest(int iterations, bool verbose)
     }
 
     int failures = 0;
+
+    // ADDSS xmm0,xmm1: первый NaN имеет приоритет, старшие 96 бит не меняются.
+    // Битовые результаты сверены с аппаратным x86-64, включая случай из программы 1109.
+    {
+        const uint8_t addss[] = { 0xF3, 0x0F, 0x58, 0xC1, 0xF4 };
+        std::memcpy(m->ram + CodeAt, addss, sizeof(addss));
+        auto& c = m->cpu;
+        c.JitFlush();
+        c.cr0 &= ~0xCu;
+        c.cr4 |= 0x600;
+        for (bool jit : { false, true })
+        {
+            for (uint32_t dst : { 0xFFF00000u, 0xFFB00000u })
+            {
+                c.xmm[0].d[0] = dst;
+                c.xmm[0].d[1] = 0x12345678;
+                c.xmm[1].d[0] = 0x7F80F5D9;
+                c.eflags = 2;
+                c.SetRip(CodeAt);
+                c.halted = false;
+                RunToHalt(*m, jit);
+                if (!c.halted || c.xmm[0].d[0] != 0xFFF00000u || c.xmm[0].d[1] != 0x12345678)
+                {
+                    std::printf("[FAIL jit64] ADDSS NaN, jit=%d, got %08X\n", jit, c.xmm[0].d[0]);
+                    failures++;
+                }
+            }
+        }
+        c.JitFlush();
+    }
 
     // Данные на странице без скомпилированных блоков можно писать напрямую,
     // но при наличии блока запись должна остаться под контролем инвалидации.
@@ -804,7 +903,7 @@ int PcJit64RandomTest(int iterations, bool verbose)
 }
 
 
-int PcJitRandomTest(int iterations, bool verbose)
+static int FlatRandomTest(int iterations, bool verbose, bool compat)
 {
     NoTierScope noTier;
     PcConfig cfg;
@@ -814,7 +913,22 @@ int PcJitRandomTest(int iterations, bool verbose)
 
     auto m = std::make_unique<PcMachine>(cfg);
     m->PowerOn();
-    EnterFlat(*m);
+
+    if (compat)
+    {
+        EnterCompat(*m);
+
+        // проверка: long mode и 32-битный CS
+        if (!(m->cpu.efer & 0x400) || m->cpu.seg[PcCpu::CS].code64 || !m->cpu.seg[PcCpu::CS].big)
+        {
+            if (verbose) std::printf("JIT compat test: cannot enter compatibility mode\n");
+            return 1;
+        }
+    }
+    else
+    {
+        EnterFlat(*m);
+    }
 
     int failures = 0;
 
@@ -859,6 +973,18 @@ int PcJitRandomTest(int iterations, bool verbose)
 
             bool same = std::memcmp(ref.r, got.r, sizeof(ref.r)) == 0 && (ref.flags & 0x8D5) == (got.flags & 0x8D5) &&
                 ref.eip == got.eip && ref.data == got.data;
+
+            // отладка: DIMOBOX_JITTEST_IT=N — флаги программы N (сравнить плоский режим и режим совместимости)
+            {
+                static const int showIt = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_JITTEST_IT"); int r = v ? std::atoi(v) : -1; free(v); return r; }();
+
+                if (verbose && it == showIt)
+                {
+                    std::printf("  it %d%s pass %d: flags interp %03X jit %03X\n", it, compat ? " compat" : "", pass, ref.flags & 0x8D5, got.flags & 0x8D5);
+                    for (int i = 0; i < 8; i++) std::printf("   r%d %08X %08X\n", i, ref.r[i], got.r[i]);
+                    std::printf("   start flags %03X\n", start.flags);
+                }
+            }
 
             if (!same)
             {
@@ -922,13 +1048,307 @@ int PcJitRandomTest(int iterations, bool verbose)
             double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             double mips = (double)(m->cpu.instructions - before) / sec / 1e6;
 
-            if (verbose) std::printf("loop %s: %.0f MIPS\n", jit ? "JIT" : "interpreter", mips);
+            if (verbose) std::printf("loop%s %s: %.0f MIPS\n", compat ? " (compat)" : "", jit ? "JIT" : "interpreter", mips);
         }
     }
 
     if (verbose)
     {
-        std::printf("JIT random test: %d programs, %d mismatches\n", iterations, failures);
+        std::printf("JIT random test%s: %d programs, %d mismatches\n", compat ? " (compat mode)" : "", iterations, failures);
+    }
+
+    return failures;
+}
+
+
+int PcJitRandomTest(int iterations, bool verbose)
+{
+    return FlatRandomTest(iterations, verbose, false);
+}
+
+
+int PcJitCompatRandomTest(int iterations, bool verbose)
+{
+    return FlatRandomTest(iterations, verbose, true);
+}
+
+
+
+// ============================================================
+// 16-битный защищённый режим с сегментами (как загрузчик Windows bootmgr): ARM64 — PcJitA64Seg.inc
+// ============================================================
+
+namespace
+{
+    // кэши сегментов задаются прямо (дескрипторы не нужны: ни JIT, ни интерпретатор их не перечитывают)
+    void Seg16(PcCpu& c, int s, uint32_t base, bool code)
+    {
+        PcSegment& g = c.seg[s];
+        g.sel = code ? 0x50 : 0x58;
+        g.base = base;
+        g.limit = 0xFFFF;
+        g.access = code ? 0x9B : 0x93;
+        g.big = false;
+        g.valid = true;
+        g.readable = true;
+        g.writable = !code;
+        g.lo = 0;
+        g.hi = 0xFFFF;
+        g.code64 = false;
+    }
+
+    // CS: база CodeAt, IP 0; DS ES SS: база DataAt (данные — смещения 0..1100h, стек — SP около FFC0h = StackTop - 40h)
+    void Enter16(PcMachine& m)
+    {
+        PcCpu& c = m.cpu;
+        Seg16(c, PcCpu::CS, CodeAt, true);
+
+        for (int s : { PcCpu::DS, PcCpu::ES, PcCpu::SS, PcCpu::FS, PcCpu::GS })
+        {
+            Seg16(c, s, DataAt, false);
+        }
+
+        c.FlushTlb();
+    }
+
+    struct Gen16
+    {
+        std::mt19937 rng;
+        std::vector<uint8_t> b;
+
+        explicit Gen16(uint32_t seed) : rng(seed) {}
+
+        uint32_t R(uint32_t n) { return rng() % n; }
+        void B(uint8_t v) { b.push_back(v); }
+        void W(uint32_t v) { B((uint8_t)v); B((uint8_t)(v >> 8)); }
+        void D(uint32_t v) { W(v); W(v >> 16); }
+        uint32_t Imm16() { uint32_t v = rng(); switch (R(4)) { case 0: return v & 0xFF; case 1: return (uint32_t)(int32_t)(int8_t)v & 0xFFFF; case 2: return (v & 0x8000) ? 0x7FFF : 0x8000; default: return v & 0xFFFF; } }
+
+        // приёмник 16: не BX (база данных) и не SP
+        int Dst() { static const int d[6] = { 0, 1, 2, 5, 6, 7 }; return d[R(6)]; }
+        int Src() { return (int)R(8); }
+        // 8-битный приёмник: AL CL DL AH CH DH (не BL/BH)
+        int Dst8() { static const int d[6] = { 0, 1, 2, 4, 5, 6 }; return d[R(6)]; }
+
+        // [bx + disp8] (смещения до 7Ch)
+        void Mem(int reg) { B((uint8_t)(0x47 | (reg << 3))); B((uint8_t)(R(32) * 4)); }
+        void RegRm(int reg, int rm) { B((uint8_t)(0xC0 | (reg << 3) | rm)); }
+
+        void One()
+        {
+            int alu = (int)R(8);
+
+            switch (R(30))
+            {
+            case 0: B((uint8_t)(0x01 + 8 * alu)); RegRm(Src(), Dst()); break;                         // ALU r/m16, r16
+            case 1: B((uint8_t)(0x03 + 8 * alu)); Mem(Dst()); break;                                   // ALU r16, [bx+d]
+            case 2: B((uint8_t)(0x01 + 8 * alu)); Mem(Src()); break;                                   // ALU [bx+d], r16
+            case 3: B((uint8_t)(0x00 + 8 * alu)); RegRm(Src(), Dst8()); break;                         // ALU r/m8, r8
+            case 4: B((uint8_t)(0x05 + 8 * alu)); W(Imm16()); break;                                   // ALU AX, imm16
+            case 5: B((uint8_t)(0x04 + 8 * alu)); B((uint8_t)rng()); break;                            // ALU AL, imm8
+            case 6:
+            {
+                int q = (int)R(4);
+                if (q == 0) { B(0x83); RegRm(alu, Dst()); B((uint8_t)rng()); }
+                else if (q == 1) { B(0x81); RegRm(alu, Dst()); W(Imm16()); }
+                else if (q == 2) { B(0x80); RegRm(alu, Dst8()); B((uint8_t)rng()); }
+                else { B(0x83); Mem(alu); B((uint8_t)rng()); }
+                break;
+            }
+            case 7: B((uint8_t)((R(2) ? 0x40 : 0x48) + Dst())); break;                                 // INC/DEC r16
+            case 8: if (R(2)) { B(0xFF); Mem((int)R(2)); } else { B(0xFE); RegRm((int)R(2), Dst8()); } break;   // INC/DEC r/m
+            case 9: B((uint8_t)(0x50 + Src())); B((uint8_t)(0x58 + Dst())); break;                     // PUSH r16; POP r16
+            case 10: if (R(2)) { B(0x6A); B((uint8_t)rng()); } else { B(0x68); W(Imm16()); } B((uint8_t)(0x58 + Dst())); break;
+            case 11:
+            {
+                int q = (int)R(4);
+                if (q == 0) { B(0x8B); RegRm(Dst(), Src()); }
+                else if (q == 1) { B(0x8B); Mem(Dst()); }
+                else if (q == 2) { B(0x89); Mem(Src()); }
+                else if (R(2)) { B(0x8A); Mem(Dst8()); }
+                else { B(0x88); RegRm(Src(), Dst8()); }
+                break;
+            }
+            case 12: if (R(2)) { B((uint8_t)(0xB8 + Dst())); W(Imm16()); } else { B((uint8_t)(0xB0 + Dst8())); B((uint8_t)rng()); } break;
+            case 13: if (R(2)) { B(0xC7); Mem(0); W(Imm16()); } else { B(0xC6); Mem(0); B((uint8_t)rng()); } break;
+            case 14: B(0x8D); B((uint8_t)(0x40 | (Dst() << 3) | R(8))); B((uint8_t)rng()); break;   // LEA r16, [.. + d8]
+            case 15:
+            {
+                int sop = (int)R(8);
+                int q = (int)R(3);
+                if (q == 0) { B(0xD1); RegRm(sop, Dst()); }
+                else if (q == 1) { B(0xD0); RegRm(sop, Dst8()); }
+                else { B(0xD1); Mem(sop); }
+                break;
+            }
+            case 16: B((uint8_t)(0x70 + R(16))); B(1); B(0x46); break;                                // Jcc через INC SI
+            case 17: B(0xEB); B(1); B(0x46); break;
+            case 18: { const uint8_t c[] = { 0xE8, 0x02, 0x00, 0xEB, 0x01, 0xC3 }; for (uint8_t v : c) B(v); break; }   // CALL, RET
+            case 19: B(R(2) ? 0xE3 : 0xE2); B(1); B(0x46); break;                                     // JCXZ / LOOP
+            case 20:
+                if (R(2)) { B(0x85); RegRm(Src(), Dst()); }
+                else if (R(2)) { B(0xA9); W(Imm16()); }
+                else { B(0xA8); B((uint8_t)rng()); }
+                break;
+            case 21:
+            {
+                int q = (int)R(5);                                                                     // 32-битные операции
+                B(0x66);
+                if (q == 0) { B((uint8_t)(0x01 + 8 * alu)); RegRm(Src(), Dst()); }
+                else if (q == 1) { B((uint8_t)(0xB8 + Dst())); D(rng()); }
+                else if (q == 2) { B(0x83); RegRm(alu, Dst()); B((uint8_t)rng()); }
+                else if (q == 3) { B(0xD1); RegRm((int)R(8), Dst()); }
+                else { B((uint8_t)(0x50 + Src())); B(0x66); B((uint8_t)(0x58 + Dst())); }
+                break;
+            }
+            case 22:
+            {
+                int q = (int)R(6);                                                                     // интерпретатором из блока
+                if (q == 0) B(0x98);
+                else if (q == 1) B(0x99);
+                else if (q == 2) { B(0xF7); RegRm(4, Dst()); }
+                else if (q == 3) { static const uint8_t x[4] = { 0x91, 0x92, 0x96, 0x97 }; B(x[R(4)]); }
+                else if (q == 4) { B(0x0F); B(0xB6); RegRm(Dst(), Src()); }
+                else { B(0xC1); RegRm((int)R(8), Dst()); B((uint8_t)R(20)); }
+                break;
+            }
+            case 23: { static const uint8_t f[3] = { 0xF5, 0xF8, 0xF9 }; B(f[R(3)]); break; }
+            case 24: { static const int d[5] = { 0, 1, 2, 6, 7 }; B(0x55); B(0x89); B(0xE5); B((uint8_t)(0x01 + 8 * alu)); RegRm(Src(), d[R(5)]); B(0xC9); break; }   // PUSH BP; MOV BP, SP; ... (не BP); LEAVE
+            case 25: { static const uint8_t s[3] = { 0x26, 0x36, 0x3E }; B(s[R(3)]); B((uint8_t)(0x03 + 8 * alu)); Mem(Dst()); break; }
+            case 26: B(0x2E); B(0x8B); Mem(Dst()); break;                                              // MOV r16, CS:[bx+d] (код)
+            case 27: B(0xFF); Mem(6); B((uint8_t)(0x58 + Dst())); break;                               // PUSH [bx+d]; POP r16
+            case 28: B(R(2) ? 0xA1 : 0xA3); W(R(0x7F0) * 2); break;                                    // MOV AX, moffs и обратно
+            default: B((uint8_t)(0x01 + 8 * alu)); RegRm(Src(), Dst()); B((uint8_t)(0x13 + 8 * R(2))); RegRm(Dst(), Src()); break;   // ADC/SBB следом
+            }
+        }
+    };
+}
+
+
+int PcJit16RandomTest(int iterations, bool verbose)
+{
+    NoTierScope noTier;
+    PcConfig cfg;
+    cfg.ramMb = 16;
+    cfg.postDelayMs = 0;
+    cfg.acpi = false;
+
+    auto m = std::make_unique<PcMachine>(cfg);
+    m->PowerOn();
+    EnterFlat(*m);
+
+    int failures = 0;
+
+    auto set16 = [&](const Snap& s)
+    {
+        SetState(*m, s);
+        Enter16(*m);
+        m->cpu.eip = 0;
+    };
+
+    for (int it = 0; it < iterations; it++)
+    {
+        Gen16 gen((uint32_t)it * 2246822519u + 777);
+
+        int count = 8 + (int)gen.R(40);
+
+        for (int i = 0; i < count; i++)
+        {
+            gen.One();
+        }
+
+        gen.B(0xF4);
+
+        std::memcpy(m->ram + CodeAt, gen.b.data(), gen.b.size());
+        m->cpu.JitFlush();
+
+        Snap start;
+
+        for (int i = 0; i < 8; i++) start.r[i] = gen.rng();
+        start.r[PcCpu::EBX] = (start.r[PcCpu::EBX] & 0xFFFF0000u) | (gen.R(0xF80) & ~1u);
+        start.r[PcCpu::ESP] = (start.r[PcCpu::ESP] & 0xFFFF0000u) | 0xFFC0u;
+        start.flags = 2 | (gen.rng() & 0x8D5);
+        start.data.resize(0x1100);
+        for (uint8_t& v : start.data) v = (uint8_t)gen.rng();
+
+        set16(start);
+        RunToHalt(*m, false);
+        Snap ref = GetState(*m);
+
+        Snap got;
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            set16(start);
+            RunToHalt(*m, true);
+            got = GetState(*m);
+
+            bool same = std::memcmp(ref.r, got.r, sizeof(ref.r)) == 0 && (ref.flags & 0x8D5) == (got.flags & 0x8D5) &&
+                ref.eip == got.eip && ref.data == got.data;
+
+            if (!same)
+            {
+                failures++;
+
+                if (verbose && failures <= 5)
+                {
+                    std::printf("[FAIL jit16] iteration %d pass %d, code:", it, pass);
+                    for (uint8_t v : gen.b) std::printf(" %02X", v);
+                    std::printf("\n");
+                    for (int i = 0; i < 8; i++)
+                        if (ref.r[i] != got.r[i]) std::printf("  r%d interp %08X jit %08X\n", i, ref.r[i], got.r[i]);
+                    if ((ref.flags & 0x8D5) != (got.flags & 0x8D5)) std::printf("  flags interp %03X jit %03X\n", ref.flags & 0x8D5, got.flags & 0x8D5);
+                    if (ref.eip != got.eip) std::printf("  eip interp %08X jit %08X\n", ref.eip, got.eip);
+                    for (size_t i = 0; i < ref.data.size(); i++)
+                        if (ref.data[i] != got.data[i]) { std::printf("  mem +%zX interp %02X jit %02X\n", i, ref.data[i], got.data[i]); break; }
+                }
+
+                break;
+            }
+        }
+    }
+
+    // скорость: 16-битный цикл с памятью (как в загрузчике): mov ax, [bx+8]; add ax, si; shl ax, 1; rcl dx, 1;
+    // mov [bx+16], ax; inc si; loop
+    {
+        std::vector<uint8_t> b = { 0xB9, 0x00, 0x00,
+            0x8B, 0x47, 0x08, 0x01, 0xF0, 0xD1, 0xE0, 0xD1, 0xD2, 0x89, 0x47, 0x10, 0x46, 0xE2, 0xF1, 0xF4 };
+        std::memcpy(m->ram + CodeAt, b.data(), b.size());
+
+        for (int jit = 0; jit < 2; jit++)
+        {
+            m->cpu.JitFlush();
+            Snap s{};
+            s.r[PcCpu::ESP] = 0xFFC0;
+            s.flags = 2;
+            s.data.assign(0x1100, 0);
+            set16(s);
+
+            auto t0 = std::chrono::steady_clock::now();
+            uint64_t before = m->cpu.instructions;
+            m->cpu.jitEnabled = jit != 0;
+
+            for (int rounds = 0; rounds < 30; rounds++)
+            {
+                m->cpu.eip = 0;
+                m->cpu.halted = false;
+
+                while (!m->cpu.halted)
+                {
+                    m->cpu.Run(100000);
+                }
+            }
+
+            double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            double mips = (double)(m->cpu.instructions - before) / sec / 1e6;
+
+            if (verbose) std::printf("loop16 %s: %.0f MIPS\n", jit ? "JIT" : "interpreter", mips);
+        }
+    }
+
+    if (verbose)
+    {
+        std::printf("JIT 16 random test: %d programs, %d mismatches\n", iterations, failures);
     }
 
     return failures;

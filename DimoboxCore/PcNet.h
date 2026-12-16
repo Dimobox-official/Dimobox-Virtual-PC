@@ -6,6 +6,9 @@
 #include <memory>
 #include <atomic>
 #include <vector>
+#include <string>
+#include "PcNetworkConfig.h"
+#include "PcTap.h"
 
 class PcState;
 
@@ -26,6 +29,9 @@ public:
 
     ~PcNat();
 
+    void Configure(const std::string& mode, const std::string& dns, const std::string& forwards,
+        const std::string& bind, const std::string& adapter);
+    const std::string& Error() const { return networkError; }
     // кадр Ethernet от гостя
     void Send(const uint8_t* frame, size_t length);
 
@@ -38,10 +44,20 @@ public:
     uint8_t guestMac[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
 
     friend bool PcNatInternetTest(const char* host);
+    friend bool PcNetworkSettingsTest();
 
 
 private:
 
+    struct Forward;
+    struct Peer;
+    std::vector<std::unique_ptr<Forward>> listeners;
+    std::vector<std::unique_ptr<Peer>> forwardPeers;
+    std::unique_ptr<PcTap> tap;
+    bool enabled = true;
+    std::string networkError;
+    uint16_t nextForwardPort = 32768;
+    void PollForward();
     struct Tcp;
     struct Udp;
     struct Ping;
@@ -51,8 +67,12 @@ private:
     std::map<uint64_t, std::unique_ptr<Udp>> udp;
     std::vector<std::unique_ptr<Ping>> pings;
     std::shared_ptr<PingShared> pingShared;
+#ifdef __ANDROID__
+    struct AndroidSockets;
+    std::unique_ptr<AndroidSockets> androidSockets;
+#endif
 
-    uint32_t dnsServer = 0;
+    uint32_t dnsServer = 0, hostDnsServer = 0;
     bool winsock = false;
     uint16_t ipId = 1;
 
@@ -69,6 +89,7 @@ private:
 
     void PollTcp(Tcp& c);
     void PollPing();
+    void CloseConnections();
 };
 
 

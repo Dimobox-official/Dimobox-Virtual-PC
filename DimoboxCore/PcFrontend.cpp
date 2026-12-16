@@ -33,6 +33,124 @@
 #include <thread>
 #include <vector>
 
+#include <dbghelp.h>
+#include <csignal>
+#include <exception>
+#pragma comment(lib, "dbghelp.lib")
+
+namespace
+{
+    // падение машины без окна: код, адрес и стек (имена функций — если рядом лежит .pdb) в crash.txt папки вывода
+    std::wstring crashPath;
+
+    void WriteCrash(const char* what, EXCEPTION_POINTERS* info)
+    {
+        FILE* f = _wfopen(crashPath.c_str(), L"w");
+
+        if (!f)
+        {
+            return;
+        }
+
+        HMODULE exe = GetModuleHandleW(NULL);
+        std::fprintf(f, "%s\nexe base %p\n", what, (void*)exe);
+
+        void* frames[48] = {};
+        USHORT count = 0;
+
+        if (info)
+        {
+            std::fprintf(f, "code %08lX at %p (rva %llX)\n", info->ExceptionRecord->ExceptionCode, info->ExceptionRecord->ExceptionAddress,
+                (unsigned long long)((uintptr_t)info->ExceptionRecord->ExceptionAddress - (uintptr_t)exe));
+
+            if (info->ExceptionRecord->NumberParameters >= 2)
+            {
+                std::fprintf(f, "param %llX %llX\n", (unsigned long long)info->ExceptionRecord->ExceptionInformation[0],
+                    (unsigned long long)info->ExceptionRecord->ExceptionInformation[1]);
+            }
+
+            // стек от места исключения: StackWalk64 по контексту
+            CONTEXT ctx = *info->ContextRecord;
+            STACKFRAME64 sf = {};
+#ifdef _M_X64
+            sf.AddrPC.Offset = ctx.Rip;
+            sf.AddrFrame.Offset = ctx.Rbp;
+            sf.AddrStack.Offset = ctx.Rsp;
+            const DWORD machine = IMAGE_FILE_MACHINE_AMD64;
+#else
+            // 32-битная сборка для старых Windows
+            sf.AddrPC.Offset = ctx.Eip;
+            sf.AddrFrame.Offset = ctx.Ebp;
+            sf.AddrStack.Offset = ctx.Esp;
+            const DWORD machine = IMAGE_FILE_MACHINE_I386;
+#endif
+            sf.AddrPC.Mode = AddrModeFlat;
+            sf.AddrFrame.Mode = AddrModeFlat;
+            sf.AddrStack.Mode = AddrModeFlat;
+
+            SymInitialize(GetCurrentProcess(), NULL, TRUE);
+
+            while (count < 48 && StackWalk64(machine, GetCurrentProcess(), GetCurrentThread(), &sf, &ctx, NULL,
+                SymFunctionTableAccess64, SymGetModuleBase64, NULL) && sf.AddrPC.Offset)
+            {
+                frames[count++] = (void*)sf.AddrPC.Offset;
+            }
+        }
+        else
+        {
+            SymInitialize(GetCurrentProcess(), NULL, TRUE);
+            count = CaptureStackBackTrace(0, 48, frames, NULL);
+        }
+
+        for (USHORT i = 0; i < count; i++)
+        {
+            alignas(SYMBOL_INFO) char buffer[sizeof(SYMBOL_INFO) + 256] = {};
+            SYMBOL_INFO* sym = (SYMBOL_INFO*)buffer;
+            sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+            sym->MaxNameLen = 255;
+            DWORD64 disp = 0;
+            IMAGEHLP_LINE64 line = { sizeof(line) };
+            DWORD lineDisp = 0;
+            HMODULE mod = NULL;
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)frames[i], &mod);
+            wchar_t modName[MAX_PATH] = L"?";
+            GetModuleFileNameW(mod, modName, MAX_PATH);
+            const wchar_t* shortName = wcsrchr(modName, L'\\') ? wcsrchr(modName, L'\\') + 1 : modName;
+
+            std::fprintf(f, "%2u %p %ls+%llX", i, frames[i], shortName, (unsigned long long)((uintptr_t)frames[i] - (uintptr_t)mod));
+
+            if (SymFromAddr(GetCurrentProcess(), (DWORD64)frames[i], &disp, sym))
+            {
+                std::fprintf(f, " %s+%llX", sym->Name, (unsigned long long)disp);
+            }
+
+            if (SymGetLineFromAddr64(GetCurrentProcess(), (DWORD64)frames[i], &lineDisp, &line))
+            {
+                std::fprintf(f, " (%s:%lu)", line.FileName, line.LineNumber);
+            }
+
+            std::fprintf(f, "\n");
+        }
+
+        std::fclose(f);
+    }
+
+    LONG WINAPI CrashFilter(EXCEPTION_POINTERS* info)
+    {
+        WriteCrash("unhandled exception", info);
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+}
+
+
+void InstallCrashReport(const std::wstring& path)
+{
+    crashPath = path;
+    SetUnhandledExceptionFilter(CrashFilter);
+    std::set_terminate([] { WriteCrash("std::terminate", nullptr); std::abort(); });
+    signal(SIGABRT, [](int) { WriteCrash("abort", nullptr); });
+}
+
 
 // точность Sleep(1) на Windows: системный таймер 1 мс на время работы машины
 #include <timeapi.h>
@@ -355,6 +473,10 @@ int RunPcMachine(
 
     screen.SetDock(PcControlBar::Height);
 
+    // строки CRT из настроек ВМ
+    bool crtLines = config.crt;
+    screen.SetCrtLines(crtLines);
+
     // машина большая (видеопамять, буферы дисков) — в куче, не на стеке
     std::unique_ptr<PcMachine> owner = std::make_unique<PcMachine>(config);
 
@@ -408,11 +530,6 @@ int RunPcMachine(
 
     std::atomic<bool> running{ true };
 
-    std::thread worker([&]()
-        {
-            machine.ThreadMain(running);
-        });
-
     // быстрый старт: приостановка прошлого сеанса (снимок без копий дисков, папка snapshots\suspend) с тем же
     // отпечатком (vm.cfg) — продолжить с неё; она одноразовая — после загрузки удаляется (диск дальше меняется)
     // отпечаток для быстрого старта: настройки и состояние файла диска (снимок не хранит копию диска —
@@ -423,13 +540,23 @@ int RunPcMachine(
         std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
         std::error_code ec;
 
-        if (!machine.config.hdd.empty())
+        auto addDisk = [&](const std::string& path, const std::string& label)
         {
-            std::filesystem::path disk = std::filesystem::u8path(machine.config.hdd);
+            if (path.empty()) return true;
+            std::filesystem::path disk = std::filesystem::u8path(path);
             auto size = std::filesystem::file_size(disk, ec);
+            if (ec) return false;
             auto time = std::filesystem::last_write_time(disk, ec).time_since_epoch().count();
+            if (ec) return false;
 
-            text += "|disk " + std::to_string((unsigned long long)size) + " " + std::to_string((long long)time);
+            text += "|" + label + " " + std::to_string((unsigned long long)size) + " " + std::to_string((long long)time);
+            return true;
+        };
+        if (!addDisk(machine.config.hdd, "disk")) return std::string{};
+        if (machine.config.scsi)
+        {
+            for (size_t i = 0; i < machine.config.scsiImages.size(); ++i)
+                if (!addDisk(machine.config.scsiImages[i], "scsi" + std::to_string(i))) return std::string{};
         }
 
         return text;
@@ -442,7 +569,22 @@ int RunPcMachine(
         std::string saved((std::istreambuf_iterator<char>(print)), std::istreambuf_iterator<char>());
         print.close();
 
-        if (std::filesystem::exists(L"snapshots/suspend/state.bin", ec) && !saved.empty() && saved == suspendPrint())
+        // Загружать автоматически можно только память. Присутствие образа
+        // диска означало бы безусловный откат данных к полному снимку.
+        bool memoryOnly = !saved.empty() && saved == suspendPrint() &&
+            std::filesystem::is_regular_file(L"snapshots/suspend/state.bin", ec);
+        if (memoryOnly)
+        {
+            for (std::filesystem::directory_iterator it(L"snapshots/suspend", ec), end;
+                 !ec && it != end; it.increment(ec))
+            {
+                auto name = it->path().filename();
+                if (name != L"state.bin" && name != L"print.txt") memoryOnly = false;
+            }
+            if (memoryOnly && !ec)
+                std::filesystem::rename(L"snapshots/suspend/print.txt", L"snapshots/suspend/resuming", ec);
+        }
+        if (memoryOnly && !ec)
         {
             machine.snapshotDir = "snapshots/suspend";
             machine.snapshotResult = 0;
@@ -454,6 +596,12 @@ int RunPcMachine(
             std::filesystem::remove_all(L"snapshots/suspend", ec);
         }
     }
+
+    // До первого среза процессора команда восстановления уже должна быть видна.
+    std::thread worker([&]()
+        {
+            machine.ThreadMain(running);
+        });
 
     // команды от менеджера ВМ
     std::atomic<bool> powerOff{ false };
@@ -529,6 +677,20 @@ int RunPcMachine(
         {
             cfg.floppy = currentFloppy;
             cfg.cdrom = currentCd;
+            cfg.Save("vm.cfg");
+        }
+    };
+
+    auto toggleCrt = [&]()
+    {
+        crtLines = !crtLines;
+        screen.SetCrtLines(crtLines);
+
+        VmConfig cfg;
+
+        if (VmConfig::Load("vm.cfg", cfg))
+        {
+            cfg.crt = crtLines;
             cfg.Save("vm.cfg");
         }
     };
@@ -818,6 +980,10 @@ int RunPcMachine(
             toggleFull = true;
             break;
 
+        case PcControlBar::Crt:
+            toggleCrt();
+            break;
+
         default:
             break;
         }
@@ -881,7 +1047,7 @@ int RunPcMachine(
                 screen.CaptureMouse(false);
             }
 
-            // горячие клавиши окна: Ctrl+Alt+F, R, P, S
+            // горячие клавиши окна: Ctrl+Alt+F, R, P, S, C
             if (key.down && key.ctrl && key.alt)
             {
                 bool hotkey = true;
@@ -920,6 +1086,10 @@ int RunPcMachine(
 
                     break;
                 }
+
+                case SDL_SCANCODE_C:
+                    toggleCrt();
+                    break;
 
                 default:
                     hotkey = false;
@@ -1063,6 +1233,7 @@ int RunPcMachine(
                     true, false, true });
                 items.push_back({ PcControlBar::Shot, L"", Lang::TrW(L"Screenshot (screenshotN.bmp in the machine folder)"), true, false, false });
                 items.push_back({ PcControlBar::Full, L"", Lang::TrW(L"Full screen (Ctrl+Alt+F)"), true, false, false });
+                items.push_back({ PcControlBar::Crt, L"", Lang::TrW(L"CRT scanlines (Ctrl+Alt+C)"), crtLines, false, false });
 
                 wchar_t statusText[192];
 
@@ -1162,7 +1333,12 @@ int RunPcMachine(
 
             // короткий заголовок, как у VMware: имя машины; горячие клавиши и мышь — в строке состояния панели
             (void)hint;
-            screen.SetTitle(title + " - Dimobox" + (machine.paused ? std::string(" (") + state + ")" : std::string()));
+            std::string backend;
+            if (machine.config.fastMode)
+            {
+                backend = machine.hvOn ? " | WHPX" : machine.config.jit ? " | JIT" : " | Interpreter";
+            }
+            screen.SetTitle(title + backend + (machine.net.nat.Error().empty() ? "" : " | " + machine.net.nat.Error()) + " - Dimobox Virtual PC" + (machine.paused ? std::string(" (") + state + ")" : std::string()));
         }
 
         // экстремальная скорость: кадр 30 Гц — больше времени процессору гостя
@@ -1177,7 +1353,7 @@ int RunPcMachine(
 
     // окно закрыто пользователем (не выключение гостем и не команда менеджера): предложить приостановку
     if (!powerOff && !machine.powerOffRequested && !resumePending &&
-        MessageBoxW((HWND)screen.NativeHandle(), Lang::TrW(L"Save the machine state for a fast start next time?"), L"Dimobox",
+        MessageBoxW((HWND)screen.NativeHandle(), Lang::TrW(L"Save the machine state for a fast start next time?"), L"Dimobox Virtual PC",
             MB_YESNO | MB_ICONQUESTION) == IDYES)
     {
         std::error_code ec;
@@ -1210,6 +1386,7 @@ int RunPcMachine(
     if (suspended)
     {
         machine.hdd[0].Close();
+        for (auto& disk : machine.scsiDisks) disk.Close();
         std::ofstream("snapshots/suspend/print.txt", std::ios::binary) << suspendPrint();
     }
 

@@ -33,6 +33,7 @@ void PcAcpiPm::Reset()
     cnt = 0;
     gpeSts = 0;
     gpeEn = 0;
+    smiSts = 0;
     powerButtonRequest = false;
 }
 
@@ -44,6 +45,7 @@ uint8_t PcAcpiPm::ReadByte(uint16_t port)
 
     switch (port)
     {
+    case 0xB3: return smiSts;
     case 0x600: return (uint8_t)sts;
     case 0x601: return (uint8_t)(sts >> 8);
     case 0x602: return (uint8_t)en;
@@ -86,6 +88,12 @@ void PcAcpiPm::WriteByte(uint16_t port, uint8_t v)
             cnt &= ~1;
         }
 
+        // SMM не эмулируется: команда считается выполненной сразу (SeaBIOS ждёт статус 0)
+        smiSts = 0;
+        return;
+
+    case 0xB3:
+        smiSts = v;
         return;
 
     case 0x600: sts &= (uint16_t)~v; return;                   // запись 1 сбрасывает
@@ -249,7 +257,8 @@ void PcLapic::Recompute()
 
 void PcLapic::SetBaseMsr(uint64_t value)
 {
-    baseMsr = (value & 0xFFFFF800ull) | 0x100;
+    // бит 8 (BSP) — только у процессора 0
+    baseMsr = (value & 0xFFFFF800ull) | (index == 0 ? 0x100u : 0u);
 
     Recompute();
 }
@@ -274,6 +283,12 @@ void PcLapic::Accept(uint8_t vector, bool level)
     }
 
     Recompute();
+
+    // SMP: процессор этого LAPIC может работать в другом потоке (или спать на HLT) — разбудить
+    if (m.cpuCount > 1)
+    {
+        m.WakeCpu(index);
+    }
 }
 
 
@@ -371,7 +386,7 @@ uint32_t PcLapic::Read(uint32_t offset)
 
     switch (offset)
     {
-    case 0x020: return 0;                   // ID 0
+    case 0x020: return (uint32_t)index << 24;      // APIC ID = номер процессора
     case 0x030: return 0x00050014;          // версия 14h, 6 LVT
     case 0x080: return tpr;
     case 0x090: return 0;
@@ -442,8 +457,15 @@ void PcLapic::Write(uint32_t offset, uint32_t value)
         int mode = (value >> 8) & 7;
         int shorthand = (value >> 18) & 3;
 
+        // несколько процессоров: доставка любому (INIT, SIPI, IPI, сокращения) — PcSmp.cpp
+        if (m.cpuCount > 1)
+        {
+            // INIT level de-assert (режим 5 без бита assert) — только синхронизация шины, ничего не делает
+            if (!(mode == 5 && !(value & 0x4000)))
+                m.ApicDeliver(index, (uint8_t)(icrHigh >> 24), (value & 0x800) != 0, mode, (uint8_t)value, (value & 0x8000) != 0, shorthand);
+        }
         // фиксированное прерывание себе (процессор один)
-        if (mode == 0 && (shorthand == 1 || shorthand == 2 || (shorthand == 0 && (icrHigh >> 24) == 0)))
+        else if (mode == 0 && (shorthand == 1 || shorthand == 2 || (shorthand == 0 && (icrHigh >> 24) == 0)))
         {
             Accept((uint8_t)value, false);
         }
@@ -593,6 +615,13 @@ void PcIoApic::RaiseGsi(int gsi)
     if (level)
     {
         e |= 0x4000;    // Remote IRR
+    }
+
+    // несколько процессоров: поле назначения (физический APIC ID или логическая маска), lowest priority
+    if (m.cpuCount > 1)
+    {
+        m.ApicDeliver(-1, (uint8_t)(e >> 56), (e & 0x800) != 0, mode, (uint8_t)e, level, 0);
+        return;
     }
 
     m.lapic.Accept((uint8_t)e, level);
@@ -865,7 +894,7 @@ namespace
     }
 
 
-    Bytes Dsdt(uint32_t ramTop, bool sb16)
+    Bytes Dsdt(uint32_t ramTop, bool sb16, int cpuCount, bool hpetEnabled, bool modem)
     {
         Bytes isa = Name("_ADR", Int(0x00010000));
 
@@ -883,6 +912,19 @@ namespace
         if (sb16)
         {
             Add(isa, IsaDevice("SB16", "PNPB003", { Io(0x220, 0x10), Io(0x388, 4), Irq(5), { 0x2A, 0x02, 0x00 }, { 0x2A, 0x20, 0x02 } }));
+        }
+
+        if (modem)
+        {
+            // ACPI guests may ignore the legacy BIOS port table. Enumerate
+            // both UARTs so the modem keeps its COM2 assignment.
+            for (int port = 1; port <= 2; ++port)
+            {
+                Bytes uart = Name("_HID", EisaId("PNP0501"));
+                Add(uart, Name("_UID", Int(port)));
+                Add(uart, Crs({ Io(port == 1 ? 0x3F8 : 0x2F8, 8), Irq(port == 1 ? 4 : 3) }));
+                Add(isa, Device(port == 1 ? "COM1" : "COM2", uart));
+            }
         }
 
         Bytes pci = Name("_HID", EisaId("PNP0A03"));
@@ -909,9 +951,11 @@ namespace
                 Package({ Int(0x0006FFFF), Int(0), Int(0), Int(11) }),
                 Package({ Int(0x0008FFFF), Int(0), Int(0), Int(11) }),
                 Package({ Int(0x0009FFFF), Int(0), Int(0), Int(10) }),
+                Package({ Int(0x000AFFFF), Int(0), Int(0), Int(11) }),
         })));
 
         // HPET
+        if (hpetEnabled)
         {
             Bytes h = Name("_HID", EisaId("PNP0103"));
 
@@ -920,7 +964,17 @@ namespace
             Add(pci, Device("HPET", h));
         }
 
-        Bytes body = Scope("\\_PR", Processor("CPU0", 0, 0x610, 6));
+        // процессоры: CPU1 — второй процессор SMP (без блока P_BLK: состояния C у него не моделируются)
+        Bytes processors = Processor("CPU0", 0, 0x610, 6);
+
+        static const char* const names[] = { "CPU0", "CPU1", "CPU2", "CPU3" };
+
+        for (int i = 1; i < cpuCount && i < 4; i++)
+        {
+            Add(processors, Processor(names[i], (uint8_t)i, 0, 0));
+        }
+
+        Bytes body = Scope("\\_PR", processors);
 
         Add(body, Name("\\_S5", Package({ Int(5), Int(5), Int(0), Int(0) })));
         Add(body, Scope("\\_SB", Device("PCI0", pci)));
@@ -986,7 +1040,7 @@ void BuildAcpiTables(PcMachine& m)
     area[32] = 1;
 
     // DSDT
-    Bytes aml = Dsdt(m.ramSize, m.config.sound);
+    Bytes aml = Dsdt(m.ramSize, m.config.sound, m.cpuCount, m.config.hpetEnabled, m.config.modem);
     uint32_t dsdtLength = 36 + (uint32_t)aml.size();
 
     Header(m.ram + dsdt, "DSDT", dsdtLength, 1);
@@ -1050,6 +1104,15 @@ void BuildAcpiTables(PcMachine& m)
         std::memcpy(p, cpu, 8);
         p += 8;
 
+        // остальные процессоры SMP: ACPI ID = APIC ID = номер, включены
+        for (int i = 1; i < m.cpuCount; i++)
+        {
+            const uint8_t ap[8] = { 0, 8, (uint8_t)i, (uint8_t)i, 1, 0, 0, 0 };
+
+            std::memcpy(p, ap, 8);
+            p += 8;
+        }
+
         // I/O APIC и переназначения его входов (настройка ioapic=0 — только 8259, как «I/O APIC» в VirtualBox)
         if (m.config.ioapic)
         {
@@ -1074,6 +1137,14 @@ void BuildAcpiTables(PcMachine& m)
         p[5] = 1;
         p += 6;
 
+        for (int i = 1; i < m.cpuCount; i++)
+        {
+            p[0] = 4; p[1] = 6; p[2] = (uint8_t)i;     // NMI на LINT1 процессора i
+            Put16(p + 3, 0);
+            p[5] = 1;
+            p += 6;
+        }
+
         madtLength = (uint32_t)(p - t);
 
         Header(t, "APIC", madtLength, 1);
@@ -1083,6 +1154,7 @@ void BuildAcpiTables(PcMachine& m)
     // HPET: блок таймеров FED00000h
     uint32_t hpet = (madt + madtLength + 15) & ~15u;
 
+    if (m.config.hpetEnabled)
     {
         uint8_t* t = m.ram + hpet;
 
@@ -1104,7 +1176,7 @@ void BuildAcpiTables(PcMachine& m)
 
         // без I/O APIC таблицы MADT нет: иначе установщик XP берёт HAL с APIC, а тот останавливается («requires an MPS system»)
         const bool withMadt = m.config.ioapic;
-        uint32_t length = 36 + 4 * (withMadt ? 3 : 2);
+        uint32_t length = 36 + 4 * (1 + (withMadt ? 1 : 0) + (m.config.hpetEnabled ? 1 : 0));
 
         Header(t, "RSDT", length, 1);
         Put32(t + 36, fadt);
@@ -1112,11 +1184,11 @@ void BuildAcpiTables(PcMachine& m)
         if (withMadt)
         {
             Put32(t + 40, madt);
-            Put32(t + 44, hpet);
+            if (m.config.hpetEnabled) Put32(t + 44, hpet);
         }
         else
         {
-            Put32(t + 40, hpet);
+            if (m.config.hpetEnabled) Put32(t + 40, hpet);
         }
 
         Checksum(t, length, 9);
@@ -1128,7 +1200,7 @@ void BuildAcpiTables(PcMachine& m)
         uint8_t* t = m.ram + xsdt;
 
         const bool withMadt = m.config.ioapic;
-        uint32_t length = 36 + 8 * (withMadt ? 3 : 2);
+        uint32_t length = 36 + 8 * (1 + (withMadt ? 1 : 0) + (m.config.hpetEnabled ? 1 : 0));
 
         Header(t, "XSDT", length, 1);
         Put64(t + 36, fadt);
@@ -1136,11 +1208,11 @@ void BuildAcpiTables(PcMachine& m)
         if (withMadt)
         {
             Put64(t + 44, madt);
-            Put64(t + 52, hpet);
+            if (m.config.hpetEnabled) Put64(t + 52, hpet);
         }
         else
         {
-            Put64(t + 44, hpet);
+            if (m.config.hpetEnabled) Put64(t + 44, hpet);
         }
 
         Checksum(t, length, 9);
@@ -1158,4 +1230,25 @@ void BuildAcpiTables(PcMachine& m)
     Put64(r + 24, xsdt);
     Checksum(r, 20, 8);
     Checksum(r, 36, 32);
+}
+
+// логическое назначение прерывания (Intel SDM 10.6.2.2): flat — пересечение 8-битных масок;
+// cluster — старшие 4 бита — номер кластера (15 — всем), младшие — маска внутри кластера
+bool PcLapic::MatchLogical(uint8_t dest) const
+{
+    const uint8_t mine = (uint8_t)(ldr >> 24);
+
+    if (dest == 0xFF)
+    {
+        return true;
+    }
+
+    if (((dfr >> 28) & 0xF) == 0xF)
+    {
+        return (mine & dest) != 0;
+    }
+
+    const bool sameCluster = (dest >> 4) == 0xF || (dest >> 4) == (mine >> 4);
+
+    return sameCluster && (mine & dest & 0x0F) != 0;
 }

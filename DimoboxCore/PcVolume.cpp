@@ -1229,6 +1229,7 @@ namespace
         bool Init()
         {
             uint8_t pvd[2048];
+            bool found = false;
 
             for (uint32_t s = 16; s < 32; s++)
             {
@@ -1237,9 +1238,10 @@ namespace
                     return false;
                 }
 
-                if (std::memcmp(pvd + 1, "CD001", 5) != 0 || pvd[0] == 0xFF)
+                if (std::memcmp(pvd + 1, "CD001", 5) != 0 || pvd[0] == 0xFF) break;
+                if (pvd[0] == 2 && pvd[88] == '%' && pvd[89] == '/' && (pvd[90] == '@' || pvd[90] == 'C' || pvd[90] == 'E'))
                 {
-                    return false;
+                    rootLba = Le32(pvd + 158); rootSize = Le32(pvd + 166); joliet = true; return true;
                 }
 
                 if (pvd[0] == 1)
@@ -1252,11 +1254,11 @@ namespace
                     while (!label.empty() && label.back() == ' ') label.pop_back();
 
                     volumeLabel = label;
-                    return true;
+                    found = true;
                 }
             }
 
-            return false;
+            return found;
         }
 
         std::string Describe() override
@@ -1325,6 +1327,7 @@ namespace
         uint32_t rootLba = 0;
         uint32_t rootSize = 0;
         std::string volumeLabel;
+        bool joliet = false;
 
         struct Record
         {
@@ -1338,6 +1341,7 @@ namespace
         {
             std::vector<Record> list;
 
+            if (size > 16 * 1024 * 1024) return list;
             uint32_t blocks = (size + 2047) / 2048;
 
             std::vector<uint8_t> buf((size_t)blocks * 2048);
@@ -1360,13 +1364,23 @@ namespace
                     continue;
                 }
 
+                if (len < 34 || pos + len > size) break;
                 const uint8_t* r = &buf[pos];
 
                 uint8_t nameLen = r[32];
+                if ((size_t)33 + nameLen > len) break;
 
                 if (!(nameLen == 1 && (r[33] == 0 || r[33] == 1)))
                 {
-                    std::string name((const char*)r + 33, nameLen);
+                    std::string name;
+                    if (!joliet) name.assign((const char*)r + 33, nameLen);
+                    else for (size_t n = 0; n + 1 < nameLen; n += 2)
+                    {
+                        uint32_t c = (uint32_t)r[33 + n] * 256 + r[34 + n];
+                        if (c < 128) name += (char)c;
+                        else if (c < 2048) { name += (char)(0xC0 | (c >> 6)); name += (char)(0x80 | (c & 63)); }
+                        else { name += (char)(0xE0 | (c >> 12)); name += (char)(0x80 | ((c >> 6) & 63)); name += (char)(0x80 | (c & 63)); }
+                    }
 
                     size_t semi = name.find(';');
 

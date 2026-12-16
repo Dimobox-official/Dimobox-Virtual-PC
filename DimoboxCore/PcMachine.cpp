@@ -2,9 +2,12 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <algorithm>
+#include <bit>
 #include <fstream>
 #include <filesystem>
 #include "PcMachine.h"
+#include "PcVideoLimits.h"
+#include "PcState.h"
 #include "PcShared.h"
 #include "SoundDevice.h"
 
@@ -14,8 +17,31 @@
 #include <thread>
 
 
+static PcConfig SelectCpuBackend(PcConfig config)
+{
+    if (config.fastMode)
+    {
+        // JIT остаётся готовым и при переходе с WHPX во время работы.
+        config.jit = PC_JIT_HOST != 0;
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
+        config.hwAccel = true;
+#endif
+    }
+    if (config.isaOnly)
+    {
+        config.sataMode = "ide";
+        config.acpi = false; config.ioapic = false; config.hpetEnabled = false;
+        config.cpus = 1; config.multiThread = false;
+        config.usb = false; config.touch = false;
+        config.hda = false; config.ac97 = false; config.voodoo = false;
+        config.nic = "ne2000"; config.nic2.clear(); config.vga = "std";
+    }
+    return config;
+}
+
+
 PcMachine::PcMachine(const PcConfig& cfg)
-    : config(cfg),
+    : config(SelectCpuBackend(cfg)),
     cpu(*this),
     kbc(*this),
     cmos(*this),
@@ -26,11 +52,25 @@ PcMachine::PcMachine(const PcConfig& cfg)
     ioapic(*this),
     hpet(*this),
     ahci(*this),
+    scsi(
+        [this](uint32_t at, void* data, size_t n)
+        {
+            if (at > ramSize || n > ramSize - at || uint64_t(at) + n > 0x1000000) return false;
+            if (at < 0x100000 && uint64_t(at) + n > 0xA0000) return false;
+            MemRead(at, data, n); return true;
+        },
+        [this](uint32_t at, const void* data, size_t n)
+        {
+            if (at > ramSize || n > ramSize - at || uint64_t(at) + n > 0x1000000) return false;
+            if (at < 0x100000 && uint64_t(at) + n > 0xA0000) return false;
+            MemWrite(at, data, n); return true;
+        }, [this]() { RaiseIrq(11); }),
     sb16(*this),
     net(*this),
     net2(*this),
     hda(*this),
     ac97(*this),
+    usb(*this),
     bios(*this)
 {
     uint64_t mb = std::clamp<uint64_t>(config.ramMb, 2, 16384);
@@ -67,10 +107,58 @@ PcMachine::PcMachine(const PcConfig& cfg)
 
     ram = memory.get();
 
+    // процессоры: [0] — BSP. Второй (config.cpus = 2, переменная DIMOBOX_CPUS) — только с ACPI (MADT)
+    {
+        char* v = nullptr;
+        size_t len = 0;
+        _dupenv_s(&v, &len, "DIMOBOX_CPUS");
+
+        if (v)
+        {
+            config.cpus = std::atoi(v);
+            free(v);
+        }
+    }
+
+    cpus[0] = &cpu;
+    lapics[0] = &lapic;
+    cpu.lapic = &lapic;
+
+    if (config.multiThread && config.cpus >= 2 && config.acpi && config.ioapic)
+    {
+        cpuCount = (int)std::min<unsigned>(config.cpus, (unsigned)MaxCpus);
+        config.cpus = cpuCount;
+
+        for (int i = 1; i < cpuCount; i++)
+        {
+            aps[i] = std::make_unique<ApUnit>(*this);
+            cpus[i] = &aps[i]->cpu;
+            lapics[i] = &aps[i]->lapic;
+            aps[i]->cpu.cpuIndex = i;
+            aps[i]->cpu.lapic = &aps[i]->lapic;
+            aps[i]->lapic.index = i;
+        }
+
+        // страницы JIT — смещения в ОЗУ хоста, как jitCode (PcCpu::JitRun)
+        size_t pages = (size_t)(std::min<uint64_t>(TotalRam(), 0xFFFFF000ull) >> 12);
+
+        for (int i = 0; i < cpuCount; i++)
+        {
+            cpus[i]->smp = true;
+            cpus[i]->jitForeign.assign(pages, 0);
+        }
+    }
+    else
+    {
+        config.cpus = 1;
+    }
+
     // предел нагрузки процессора хоста из настроек ВМ (энергосбережение может понизить его и на ходу)
     speedLimit = config.cpuLimit < 25 ? 25 : (config.cpuLimit > 100 ? 100 : config.cpuLimit);
 
-    uint32_t vramMb = config.vramMb < 4 ? 4 : (config.vramMb > 128 ? 128 : config.vramMb);
+    uint32_t vramMb = std::clamp<uint32_t>(config.vramMb, 4,
+        config.vga == "cirrus" ? 128u : PcMaxVramMb);
+    lfb = PcFramebufferBase(vramMb << 20);
 
     // VMware SVGA II: за кадром — FIFO команд (BAR2) в том же буфере
     vmsvga.enabled = config.vga == "vmsvga" || config.vga == "vmsvga3d" || config.vga == "vboxsvga";
@@ -96,12 +184,46 @@ PcMachine::PcMachine(const PcConfig& cfg)
         cdrom.changed = false;
     }
 
+    scsi.enabled = config.scsi;
+    if (config.scsi) for (unsigned i = 0; i < 7; i++)
+    {
+        if (config.scsiImages[i].empty()) continue;
+        auto& t = scsi.targets[i];
+        if (config.scsiCd[i])
+        {
+            if (!scsiCds[i].Open(config.scsiImages[i])) continue;
+            t.blocks = scsiCds[i].sectors; t.blockSize = 2048; t.cd = t.readOnly = true;
+            t.read = [this, i](uint64_t lba, uint32_t n, uint8_t* b) { return scsiCds[i].Read(lba, n, b); };
+        }
+        else
+        {
+            if (!scsiDisks[i].Open(config.scsiImages[i], false)) continue;
+            t.blocks = scsiDisks[i].sectors; t.readOnly = scsiDisks[i].readOnly;
+            t.read = [this, i](uint64_t lba, uint32_t n, uint8_t* b) { return scsiDisks[i].Read(lba, n, b); };
+            t.write = [this, i](uint64_t lba, uint32_t n, const uint8_t* b) { return scsiDisks[i].Write(lba, n, b); };
+            t.flush = [this, i]() { scsiDisks[i].Flush(); };
+        }
+    }
+
     ata.Attach(0, hdd[0].IsOpen() ? &hdd[0] : nullptr);
     ata.Attach(1, nullptr);
 
     // режим AHCI: жёсткий диск на контроллере SATA, первичный канал IDE пуст
+    pci.enabled = !config.isaOnly;
     pci.ahci = config.sataMode == "ahci";
+    if (config.networkMode == "none") config.network = false;
+    // The point-to-point and Ethernet clients use the same NAT lease.
+    // Present only the selected transport. No TAP or listening ports in modem mode.
+    if (config.modem)
+    {
+        modem = std::make_unique<PcModem>(*this);
+        config.network = false;
+        config.nic2.clear();
+    }
     pci.network = config.network;
+    net.nat.Configure(config.network ? config.networkMode : "none",config.dnsServer,config.hostForward,config.forwardBind,config.tapAdapter);
+    net2.nat.Configure(config.network ? "user" : "none",config.dnsServer,"",config.forwardBind,"");
+    net.cable = net.nat.Error().empty(); net2.cable = net2.nat.Error().empty();
     pci.nicModel = config.nic == "ne2000" ? 0 : config.nic == "e1000" ? 2 : 1;
     net.model = pci.nicModel;
     net.base = net.model >= 1 ? 0xC100 : 0x300;
@@ -117,6 +239,10 @@ PcMachine::PcMachine(const PcConfig& cfg)
     cirrus.enabled = pci.cirrus;
     pci.voodoo = config.voodoo;
     pci.virtioGpu = config.vga == "virtio";
+    pci.dimoboxGpu = config.vga == "dimobox";
+    dgpu.enabled = pci.dimoboxGpu;
+    dgpu.hostWidth = config.guiWidth >= 640 ? config.guiWidth : 0;
+    dgpu.hostHeight = config.guiWidth >= 640 && config.guiHeight >= 400 ? config.guiHeight : 0;
     virtioGpu.enabled = pci.virtioGpu;
     virtioGpu.displayWidth = config.guiWidth >= 640 ? config.guiWidth : 1024;
     virtioGpu.displayHeight = config.guiHeight >= 400 ? config.guiHeight : virtioGpu.displayWidth * 3 / 4;
@@ -126,6 +252,14 @@ PcMachine::PcMachine(const PcConfig& cfg)
     pci.ac97 = config.ac97;
     ac97.enabled = config.ac97;
     hda.enabled = config.hda;
+    // сенсорный экран и акселерометр — USB-устройство на том же контроллере EHCI
+    pci.usb = config.usb || config.touch;
+    usb.enabled = pci.usb;
+
+    if (config.touch)
+    {
+        SetTouch(true);
+    }
 
     if (pci.ahci)
     {
@@ -136,9 +270,22 @@ PcMachine::PcMachine(const PcConfig& cfg)
     ata2.AttachCd(0, &cdrom);
     ata2.Attach(1, nullptr);
 
-    // общая папка: второй жёсткий диск (BIOS — 81h, Windows — D:), вторичный канал, ведомый. Собирается в потоке
+    // общая папка: второй жёсткий диск (BIOS — 81h, Windows — D:). Собирается в потоке
     // машины перед включением (AttachShared): большая папка копируется долго — в конструкторе (поток интерфейса
     // Android) это было «Приложение не отвечает»
+}
+
+
+void PcMachine::ConnectShared(bool preferPrimary)
+{
+    // Win98 отключает IDE-канал с ATAPI master и HDD slave (Code 10).
+    // Оставляем CD на своём канале, если у системного HDD свободен slave.
+    bool primary = preferPrimary && !pci.ahci && hdd[0].IsOpen() && !usbDisk.IsOpen();
+    if (sharedReady && sharedOnPrimary != primary)
+        (sharedOnPrimary ? ata : ata2).Attach(1, nullptr);
+    (primary ? ata : ata2).Attach(1, &hdd[1]);
+    sharedOnPrimary = primary;
+    sharedReady = true;
 }
 
 
@@ -151,11 +298,38 @@ void PcMachine::AttachShared()
 
     std::string message;
 
-    if (BuildSharedDisk(config.sharedFolder, config.sharedImage, message) && hdd[1].Open(config.sharedImage, false))
+    if (hdd[1].OpenVirtual(OpenSharedFolder(config.sharedFolder, config.sharedImage, message), config.sharedFolder))
     {
-        ata2.Attach(1, &hdd[1]);
-        sharedReady = true;
+        ConnectShared(true);
     }
+}
+
+
+bool PcMachine::AttachUsbDisk(std::unique_ptr<PcImageFormat> disk, const std::string& name, bool writable)
+{
+    if (!usbDisk.OpenVirtual(std::move(disk), name))
+    {
+        return false;
+    }
+
+    // только чтение: гость может писать (Windows помечает тома), но записи живут в памяти до выключения
+    usbDisk.volatileWrites = !writable;
+
+    if (sharedOnPrimary) ConnectShared(false);
+
+    // первичный канал: ведомый рядом с диском C:, а в режиме AHCI ведущий свободен
+    ata.Attach(pci.ahci ? 0 : 1, &usbDisk);
+    return true;
+}
+
+
+void PcMachine::QueueShared(const std::string& folder, std::unique_ptr<PcImageFormat> disk)
+{
+    std::lock_guard<std::mutex> lock(sharedQueueLock);
+
+    sharedQueued = std::move(disk);
+    sharedQueuedFolder = folder;
+    sharedAttachPending = sharedQueued != nullptr;
 }
 
 
@@ -197,6 +371,7 @@ void PcMachine::ApplyMedia()
         }
 
         floppy[0].path = newFloppy;
+        floppy[0].changed = true;
         config.floppy = newFloppy;
     }
 
@@ -216,16 +391,16 @@ void PcMachine::ApplyMedia()
 
 PcMachine::~PcMachine()
 {
+    StopAps();
     FlushDisks();
 
-    // общая папка: изменения с диска D: — обратно на компьютер
+    // общая папка: изменения с диска D: — обратно на компьютер (все сразу), затем описание диска на следующий запуск
     if (sharedReady)
     {
-        hdd[1].Close();
-
         std::string message;
 
-        SyncSharedDisk(config.sharedImage, config.sharedFolder, message);
+        SyncSharedDisk(hdd[1], message, true);
+        hdd[1].Close();
     }
 }
 
@@ -265,6 +440,8 @@ uint8_t* PcMachine::DirectVram(uint32_t page)
 
 uint8_t PcMachine::ReadPhysSlow(uint32_t a)
 {
+    DevLock lock(*this);
+
     if (virtioGpu.enabled && a - VirtioGpuBase() < PcVirtioGpu::Size)
     {
         return (uint8_t)virtioGpu.Read(a - VirtioGpuBase(), 1);
@@ -371,6 +548,8 @@ uint8_t PcMachine::ReadPhysSlow(uint32_t a)
 
 void PcMachine::WritePhysSlow(uint32_t a, uint8_t v)
 {
+    DevLock lock(*this);
+
     if (virtioGpu.enabled && a - VirtioGpuBase() < PcVirtioGpu::Size)
     {
         virtioGpu.Write(a - VirtioGpuBase(), v, 1);
@@ -515,7 +694,7 @@ void PcMachine::SetA20(bool on)
 
         a20Mask = mask;
 
-        cpu.FlushTlb();
+        FlushTlbAll();
     }
 }
 
@@ -538,9 +717,121 @@ namespace
 }
 
 
+std::string PcMachine::SerialLog()
+{
+    std::lock_guard<std::mutex> lock(serialLock);
+    return std::string(serialText.begin(), serialText.end());
+}
+
+void PcMachine::ResetSerial()
+{
+    std::lock_guard<std::mutex> lock(serialLock);
+    if (modem) modem->Reset();
+    serial = {};
+    serialText.clear();
+}
+
+void PcMachine::SnapshotSerial(PcState& state)
+{
+    std::lock_guard<std::mutex> lock(serialLock);
+    state.Pod(serial);
+    if (!state.saving) { serialText.clear(); if (modem) modem->Reset(); }
+}
+
+uint8_t PcMachine::SerialInterrupt() const
+{
+    if ((serial.ier & 1) && serial.rxReady) return 4;
+    if ((serial.ier & 2) && serial.txPending) return 2;
+    return 1;
+}
+
+uint8_t PcMachine::SerialRead(unsigned reg)
+{
+    std::lock_guard<std::mutex> lock(serialLock);
+    switch (reg)
+    {
+    case 0:
+        if (serial.lcr & 0x80) return serial.dll;
+        serial.rxReady = 0;
+        return serial.rx;
+    case 1: return (serial.lcr & 0x80) ? serial.dlm : serial.ier;
+    case 2:
+    {
+        const uint8_t irq = SerialInterrupt();
+        if (irq == 2) serial.txPending = 0;
+        return irq;
+    }
+    case 3: return serial.lcr;
+    case 4: return serial.mcr;
+    case 5: return (uint8_t)(0x60 | serial.rxReady);
+    case 6:
+        if (!(serial.mcr & 0x10)) return 0xB0;
+        return (uint8_t)(((serial.mcr & 1) << 5) | ((serial.mcr & 2) << 3) | ((serial.mcr & 4) << 4) | ((serial.mcr & 8) << 4));
+    case 7: return serial.scratch;
+    default: return 0xFF;
+    }
+}
+
+void PcMachine::SerialWrite(unsigned reg, uint8_t value)
+{
+    bool raise = false;
+    {
+        std::lock_guard<std::mutex> lock(serialLock);
+        switch (reg)
+        {
+        case 0:
+            if (serial.lcr & 0x80)
+            {
+                serial.dll = value;
+                break;
+            }
+            if (serial.mcr & 0x10)
+            {
+                serial.rx = value;
+                serial.rxReady = 1;
+            }
+            else
+            {
+                const bool printable = value == '\n' || value == '\r' || value == '\t' || (value >= 32 && value < 127);
+                if (serialText.size() == 16 * 1024) serialText.pop_front();
+                serialText.push_back(printable ? (char)value : '?');
+            }
+            serial.txPending = 1;
+            raise = true;
+            break;
+        case 1:
+            if (serial.lcr & 0x80)
+            {
+                serial.dlm = value;
+                break;
+            }
+            if (!(serial.ier & 2) && (value & 2)) serial.txPending = 1;
+            serial.ier = value & 0x0F;
+            raise = true;
+            break;
+        case 2:
+            if (value & 2) serial.rxReady = 0;
+            break;
+        case 3: serial.lcr = value; break;
+        case 4: serial.mcr = value & 0x1F; raise = true; break;
+        case 7: serial.scratch = value; break;
+        default: break;
+        }
+        raise = raise && (serial.mcr & 8) && SerialInterrupt() != 1;
+    }
+    if (raise) RaiseIrq(4);
+}
+
+
 uint32_t PcMachine::IoRead(uint16_t port, int bytes)
 {
+    DevLock lock(*this);
+
+    if (scsi.Handles(port)) return scsi.Read(port);
     ioCount[port]++;
+    if (modem && bytes == 1 && port >= 0x2F8 && port <= 0x2FF) return modem->Read(port - 0x2F8);
+    if (bytes == 1 && port >= 0x3F8 && port <= 0x3FF) return SerialRead(port - 0x3F8);
+
 
     static bool inTrace = false;
 
@@ -575,6 +866,11 @@ uint32_t PcMachine::IoRead(uint16_t port, int bytes)
     if (vmsvga.Handles(port))
     {
         return vmsvga.Read(port, bytes);
+    }
+
+    if (dgpu.Handles(port))
+    {
+        return dgpu.Read(port, bytes);
     }
 
     if (fwcfg.Handles(port))
@@ -734,7 +1030,21 @@ uint32_t PcMachine::IoRead(uint16_t port, int bytes)
 
 void PcMachine::IoWrite(uint16_t port, uint32_t value, int bytes)
 {
+    DevLock lock(*this);
+    if (scsi.Handles(port)) { scsi.Write(port, uint8_t(value)); return; }
+
     ioCount[port]++;
+    if (modem && bytes == 1 && port >= 0x2F8 && port <= 0x2FF)
+    {
+        modem->Write(port - 0x2F8, (uint8_t)value);
+        return;
+    }
+    if (bytes == 1 && port >= 0x3F8 && port <= 0x3FF)
+    {
+        SerialWrite(port - 0x3F8, (uint8_t)value);
+        return;
+    }
+
 
     if (pcTrace && ataTraced < 200000 && AtaTracePort(port, bmBase) && port != 0x1F0 && port != 0x170)
     {
@@ -803,6 +1113,12 @@ void PcMachine::IoWrite(uint16_t port, uint32_t value, int bytes)
     if (vmsvga.Handles(port))
     {
         vmsvga.Write(port, value, bytes);
+        return;
+    }
+
+    if (dgpu.Handles(port))
+    {
+        dgpu.Write(port, value, bytes);
         return;
     }
 
@@ -1026,19 +1342,46 @@ void PcMachine::PowerOn()
 
     virtioGpu.Reset();
     vmsvga.Reset();
+    dgpu.Reset();
 
     ata.Reset();
     ata2.Reset();
     pci.Reset();
     acpiPm.Reset();
     lapic.Reset();
+
+    // второй процессор: ждёт SIPI от BSP (Windows шлёт INIT-SIPI-SIPI сама), TSC общий
+    // остальные процессоры снова ждут SIPI: барьеры памяти не нужны, пока их не запустят
+    cpu.smpLive = false;
+
+    for (int i = 1; i < cpuCount; i++)
+    {
+        ApUnit* ap = aps[i].get();
+
+        ap->cpu.Reset();
+        ap->cpu.jitEnabled = config.jit;
+        ap->cpu.waitSipi = true;
+        ap->cpu.tscOffset = cpu.tscOffset;
+        ap->lapic.Reset();
+        ap->lapic.baseMsr = 0xFEE00800;     // без бита BSP
+        ap->cpu.smpLive = false;
+
+        for (int i = 0; i < cpuCount; i++)
+        {
+            std::fill(cpus[i]->jitForeign.begin(), cpus[i]->jitForeign.end(), (uint8_t)0);
+        }
+    }
+
     ioapic.Reset();
     hpet.Reset();
     ahci.Reset();
+    scsi.Reset();
     sb16.Reset();
     net.Reset();
     net2.Reset();
     hda.Reset();
+    usb.Reset();
+    ResetSerial();
     ac97.Reset();
     fwcfg.Reset(*this);
     SyncPci();
@@ -1094,7 +1437,8 @@ void PcMachine::PowerOn()
     bios.Post();
 
     // логотип с выбором (Del — Setup, F1 — Dimobox Core), затем загрузка
-    if (config.postDelayMs > 0)
+    // В быстром режиме сохраняем выбор загрузочного диска, пропускаем только паузу POST.
+    if (!config.fastMode && config.postDelayMs > 0)
     {
         bios.StartApplet(PcBios::Applet::Logo);
     }
@@ -1105,33 +1449,62 @@ void PcMachine::PowerOn()
 
     // аппаратная виртуализация (Windows Hypervisor Platform): процессор гостя — настоящий процессор ПК.
     // Только BIOS (не UEFI). Не вышло — работает JIT, причина — в строке состояния.
-    if (config.hwAccel && !PcHyper::forceOff && config.firmware != "uefi" && !hv && hyperStatus.empty())
+    if (config.hwAccel && config.tscEnabled && !PcHyper::forceOff && config.firmware != "uefi" && !hv && hyperStatus.empty())
     {
         auto h = std::make_unique<PcHyper>(*this);
 
         if (h->Start(hyperStatus))
         {
-            hv = std::move(h);
-            hyperStatus = "VT-x";
-            hvOn = true;
+            // SMP: остальные процессоры — виртуальные процессоры того же раздела
+            bool all = true;
+
+            for (int i = 1; i < cpuCount && all; i++)
+            {
+                apHv[i] = std::make_unique<PcHyper>(*this, i, h.get());
+                all = apHv[i]->Start(hyperStatus);
+            }
+
+            if (all)
+            {
+                hv = std::move(h);
+                hyperStatus = "VT-x";
+                hvOn = true;
+            }
+            else
+            {
+                hyperStatus = "VT-x off: CPU " + hyperStatus;
+
+                for (int i = 1; i < cpuCount; i++)
+                {
+                    apHv[i].reset();
+                }
+            }
         }
     }
     else if (hv)
     {
-        hv->LoadState();
+        HvLoadAll();
     }
 }
 
 
 void PcMachine::UpdateDevices()
 {
+    DevLock lock(*this);
+
     // таймер 8254; в режиме замены его роль играет HPET
-    if (pit.Update() && !hpet.Legacy())
+    if (pit.Update() && (!config.hpetEnabled || !hpet.Legacy()))
     {
         RaiseIrq(0);
     }
 
-    hpet.Update();
+    if (config.hpetEnabled) hpet.Update();
+
+    // Dimobox GPU: окно хоста сменило размер — прерывание драйверу
+    if (dgpu.enabled)
+    {
+        dgpu.Update();
+    }
 
     // VMware SVGA: команды, которые драйвер оставил в FIFO без SYNC
     if (vmsvga.enabled)
@@ -1139,11 +1512,14 @@ void PcMachine::UpdateDevices()
         vmsvga.ProcessFifo();
     }
 
+    scsi.Update();
+
     if (config.sound)
     {
         sb16.Update();
     }
 
+    if (modem) modem->Update();
     if (config.network)
     {
         net.Update();
@@ -1164,21 +1540,39 @@ void PcMachine::UpdateDevices()
         ac97.Update();
     }
 
+    if (usb.enabled)
+    {
+        usb.Update();
+    }
+
     kbc.Update();
     cmos.Update();
     lapic.Update();
+
+    for (int i = 1; i < cpuCount; i++)
+    {
+        aps[i]->lapic.Update();
+    }
+
     acpiPm.Update();
 }
 
 
 bool PcMachine::RunSlice(int instructions)
 {
-    // общая папка на ходу (образ уже собран): подключить между порциями команд
-    if (sharedAttachPending.exchange(false) && !sharedReady && hdd[1].Open(config.sharedImage, false))
+    // общая папка на ходу (диск уже открыт): подключить между порциями команд
+    if (sharedAttachPending.exchange(false) && !sharedReady)
     {
-        ata2.Attach(1, &hdd[1]);
-        sharedReady = true;
-        sharedRescan = true;
+        std::lock_guard<std::mutex> lock(sharedQueueLock);
+
+        if (sharedQueued && hdd[1].OpenVirtual(std::move(sharedQueued), sharedQueuedFolder))
+        {
+            config.sharedFolder = sharedQueuedFolder;
+            ConnectShared(true);
+            sharedRescan = true;
+        }
+
+        sharedQueued.reset();
     }
 
     // гость на настоящем процессоре: ~1 мс работы, затем устройства и прерывания
@@ -1194,13 +1588,17 @@ bool PcMachine::RunSlice(int instructions)
             hv->failure = "debug";
         }
 
-        if (hv->failed)
+        // сбой любого процессора — неподдерживаемое место: дальше JIT с того же состояния у всех
+        std::string why = hv->failed ? hv->failure : std::string();
+
+        for (int i = 1; i < cpuCount && why.empty(); i++)
         {
-            // неподдерживаемое место — дальше JIT с того же состояния
-            hyperStatus = "VT-x off: " + hv->failure;
-            hv->SaveState();
-            hv.reset();
-            hvOn = false;
+            if (apHv[i] && apHv[i]->failed) why = "CPU " + std::to_string(i) + ": " + apHv[i]->failure;
+        }
+
+        if (!why.empty())
+        {
+            HvDropAll(why);
             return true;
         }
 
@@ -1243,11 +1641,15 @@ bool PcMachine::RunSlice(int instructions)
 
 void PcMachine::ThreadMain(std::atomic<bool>& running)
 {
+    uint32_t bspSeen = 0;       // последняя увиденная «новость» для BSP (WakeCpu(0))
+
     AttachShared();
     PowerOn();
+    StartAps();
 
     auto second = std::chrono::steady_clock::now();
-    uint64_t counted = cpu.instructions;
+    uint64_t counted = 0;
+    for (int i = 0; i < cpuCount; i++) counted += cpus[i]->instructions;
 
     // «прыжок времени» при простое: первые warpSeconds после включения (загрузка ОС) гость на HLT не ждёт
     // настоящего времени — его часы сразу уходят вперёд до следующего тика. Загрузчики и службы Windows
@@ -1269,8 +1671,10 @@ void PcMachine::ThreadMain(std::atomic<bool>& running)
 
         if (resetRequested)
         {
+            HoldAps();
             FlushDisks();
             PowerOn();
+            ReleaseAps();
             warpUntil = std::chrono::steady_clock::now() + std::chrono::seconds(warpSeconds);
             continue;
         }
@@ -1280,19 +1684,21 @@ void PcMachine::ThreadMain(std::atomic<bool>& running)
         {
             std::string error;
 
-            if (hv) hv->SaveState();
-
             // 1 — снимок, 2 — восстановить, 3 — приостановка (снимок без копий дисков), 4 — приостановка в фоне
             bool suspend = command == 3 || command == 4;
+            HoldAps();
+            HvSaveAll();
             bool ok = command == 2 ? LoadState(snapshotDir, error) : SaveState(snapshotDir, error, !suspend);
+            HvLoadAll();
+            // При приостановке и дополнительные процессоры должны остаться
+            // остановленными, пока память снимка соответствует дискам.
+            if (!suspend || !ok) ReleaseAps();
 
             // после восстановления снимка — обычное время (загрузка ОС уже позади)
             if (command == 2)
             {
                 warpUntil = std::chrono::steady_clock::now();
             }
-
-            if (hv) hv->LoadState();
 
             snapshotError = error;
 
@@ -1320,6 +1726,7 @@ void PcMachine::ThreadMain(std::atomic<bool>& running)
                 }
 
                 // вернулись из фона: дальше как после обычной паузы
+                ReleaseAps();
                 continue;
             }
 
@@ -1332,17 +1739,18 @@ void PcMachine::ThreadMain(std::atomic<bool>& running)
         if (sharedReady)
         {
             auto now = std::chrono::steady_clock::now();
-            bool due = now - sharedLastCheck > std::chrono::seconds(3) && hdd[1].writes != sharedSyncedWrites;
+            bool due = now - sharedLastCheck > std::chrono::seconds(3) &&
+                (hdd[1].writes != sharedSyncedWrites || SharedSyncPending(hdd[1]));
+            bool request = sharedSyncRequest.exchange(false);
 
-            if (due || sharedSyncRequest.exchange(false))
+            if (due || request)
             {
                 sharedLastCheck = now;
                 sharedSyncedWrites = hdd[1].writes;
-                hdd[1].Flush();
 
                 std::string message;
 
-                SyncSharedDisk(hdd[1], config.sharedFolder, message);
+                SyncSharedDisk(hdd[1], message, request);
                 sharedSyncCount++;
             }
         }
@@ -1354,10 +1762,13 @@ void PcMachine::ThreadMain(std::atomic<bool>& running)
         }
 
         auto sliceStart = std::chrono::steady_clock::now();
+        bspSeen = apWake[0].load();
 
         if (!RunSlice(200000))
         {
-            if (sliceStart < warpUntil && !hv)
+            // несколько процессоров: время не «прыгает» (второй может работать, пока BSP на HLT) — но пока остальные
+            // ждут SIPI (smpLive ещё нет: BIOS, загрузчик, начало ядра), машина по сути однопроцессорная
+            if (sliceStart < warpUntil && !hv && (cpuCount == 1 || !cpu.smpLive))
             {
                 // загрузка: время гостя — сразу на полмиллисекунды вперёд, без сна
                 PcCpu::clockSkewNs += 500000;
@@ -1366,7 +1777,17 @@ void PcMachine::ThreadMain(std::atomic<bool>& running)
             else
             {
                 // процессор стоит на HLT: даём хосту отдохнуть до следующего события
-                std::this_thread::sleep_for(std::chrono::microseconds(500));
+                if (cpuCount > 1)
+                {
+                    // несколько процессоров: IPI от другого процессора будит сразу
+                    std::unique_lock<std::mutex> lock(bspMutex);
+                    bspCv.wait_for(lock, std::chrono::microseconds(500), [&] { return apWake[0].load() != bspSeen || resetRequested; });
+                    bspSeen = apWake[0].load();
+                }
+                else
+                {
+                    std::this_thread::sleep_for(std::chrono::microseconds(500));
+                }
             }
         }
         else if (int limit = speedLimit.load(); limit > 0 && limit < 100)
@@ -1381,12 +1802,15 @@ void PcMachine::ThreadMain(std::atomic<bool>& running)
 
         if (elapsed >= 1.0)
         {
-            mips = (double)(cpu.instructions - counted) / elapsed / 1e6;
-            counted = cpu.instructions;
+            uint64_t all = 0;
+            for (int i = 0; i < cpuCount; i++) all += cpus[i]->instructions;
+            mips = (double)(all - counted) / elapsed / 1e6;
+            counted = all;
             second = now;
         }
     }
 
+    StopAps();
     FlushDisks();
 }
 
@@ -1402,6 +1826,9 @@ void PcMachine::FlushDisks()
     {
         d.Flush();
     }
+
+    for (PcDisk& disk : scsiDisks) disk.Flush();
+    usbDisk.Flush();
 }
 
 
@@ -1630,7 +2057,7 @@ void PcMachine::MemRead(uint64_t address, void* data, size_t bytes)
 {
     uint8_t* d = (uint8_t*)data;
 
-    if (address + bytes <= ramSize && (address >= 0x100000 || address + bytes <= 0xA0000))
+    if (address <= ramSize && bytes <= ramSize - address && (address >= 0x100000 || address + bytes <= 0xA0000))
     {
         std::memcpy(d, ram + address, bytes);
         return;
@@ -1638,7 +2065,7 @@ void PcMachine::MemRead(uint64_t address, void* data, size_t bytes)
 
     for (size_t i = 0; i < bytes; i++)
     {
-        d[i] = cpu.PhysRead8(address + i);
+        d[i] = CurCpu().PhysRead8(address + i);
     }
 }
 
@@ -1647,19 +2074,19 @@ void PcMachine::MemWrite(uint64_t address, const void* data, size_t bytes)
 {
     const uint8_t* s = (const uint8_t*)data;
 
-    if (address + bytes <= ramSize && (address >= 0x100000 || address + bytes <= 0xA0000))
+    if (address <= ramSize && bytes <= ramSize - address && (address >= 0x100000 || address + bytes <= 0xA0000))
     {
         std::memcpy(ram + address, s, bytes);
 
         // DMA устройства поверх страницы с переведённым кодом: блоки JIT устарели (иначе после перезаписи
         // страницы новым кодом выполнялся бы старый — падения программ в Linux)
-        cpu.JitWritten((uint32_t)address, (uint32_t)bytes);
+        CodeWritten(address, (uint32_t)bytes);
         return;
     }
 
     for (size_t i = 0; i < bytes; i++)
     {
-        cpu.PhysWrite8(address + i, s[i]);
+        CurCpu().PhysWrite8(address + i, s[i]);
     }
 }
 
@@ -1669,11 +2096,11 @@ uint16_t PcMachine::DispiRead()
     switch (dispiIndex)
     {
     case 0x0: return 0xB0C5;                                    // версия 5
-    case 0xA: return (uint16_t)(vram.size() / 65536);
+    case 0xA: return (uint16_t)(pci.vramBytes / 65536);
 
     // GETCAPS (бит 1 ENABLE): наибольшие разрешение и глубина цвета
-    case 0x1: return (dispi[4] & 0x02) ? 3840 : dispi[1];
-    case 0x2: return (dispi[4] & 0x02) ? 2160 : dispi[2];
+    case 0x1: return (dispi[4] & 0x02) ? PcMaxFrameWidth : dispi[1];
+    case 0x2: return (dispi[4] & 0x02) ? PcMaxFrameHeight : dispi[2];
     case 0x3: return (dispi[4] & 0x02) ? 32 : dispi[3];
     default: return dispiIndex < 16 ? dispi[dispiIndex] : 0;
     }
@@ -1727,6 +2154,11 @@ void PcMachine::DispiWrite(uint16_t value)
 
 void PcMachine::SyncPci()
 {
+    if (!pci.enabled)
+    {
+        bmBase = 0;
+        return;
+    }
     uint32_t pm = pci.ReadConfig(0, 0x0B, 0x40, 4) & 0xFFC0;
 
     if (pm && (pci.ReadConfig(0, 0x0B, 0x80, 1) & 1))
@@ -1739,8 +2171,26 @@ void PcMachine::SyncPci()
 
     if (frame && frame != lfb)
     {
-        lfb = frame;
-        cpu.FlushHostPages();
+        // При проверке размера BAR драйвер записывает все единицы. Конфигурация
+        // возвращает маску, но переносить кадр на место BIOS и APIC нельзя.
+        // Для VMware размер BAR не включает FIFO, у Cirrus окно всегда 32 МиБ.
+        const uint32_t aperture = pci.cirrus ? PcCirrus::BarSize : std::bit_ceil(pci.vramBytes);
+        if (uint64_t(frame) + aperture < 0x100000000ull)
+        {
+            lfb = frame;
+            FlushHostAll();
+        }
+    }
+
+    // Dimobox GPU: порты регистров — BAR1 (ОС может переставить)
+    if (dgpu.enabled)
+    {
+        uint32_t io = pci.Bar(0x10, 1) & 0xFFFC;
+
+        if (io)
+        {
+            dgpu.ioBase = (uint16_t)io;
+        }
     }
 
     // bus master IDE: BAR4 функции 1.1, если включены ввод-вывод и bus master
@@ -1831,7 +2281,7 @@ bool PcMachine::LoadExternalBios()
 
     uint64_t size = std::filesystem::file_size(path, ec);
 
-    if (ec || (size != 0x10000 && size != 0x20000 && size != 0x40000))
+    if (ec || (size != 0x10000 && size != 0x20000 && size != 0x40000 && size != 0x80000))
     {
         return false;
     }
@@ -1845,12 +2295,14 @@ bool PcMachine::LoadExternalBios()
         return false;
     }
 
-    // в первый мегабайт помещаются последние 128 КБ; весь образ виден под 4 ГБ только у 64/128 КБ
-    uint32_t low = (uint32_t)std::min<uint64_t>(size, 0x20000);
+    // Внизу виден хвост ПЗУ (256 КБ — весь образ от C0000, как ждёт SeaBIOS 256K),
+    // под 4 ГБ — весь образ, включая код и таблицы больших BIOS.
+    uint32_t low = (uint32_t)std::min<uint64_t>(size, 0x40000);
 
     std::memcpy(ram + 0x100000 - low, rom.data() + (size - low), low);
 
     romSize = low;
+    flash = std::move(rom);
     externalBios = true;
 
     // VGA option ROM в C0000: ставит INT 10h на ловушку HLE и включает текстовый режим 3
@@ -1897,12 +2349,12 @@ bool PcMachine::LoadExternalBios()
 
     std::memcpy(ram + 0xC0000, opt.data(), opt.size());
 
-    // остальное пространство C0200..DFFFF пустое
-    std::memset(ram + 0xC0200, 0xFF, 0xE0000 - 0xC0200);
+    // пространство между VGA option ROM и образом ПЗУ пустое
+    uint32_t romStart = 0x100000 - low;
 
-    if (low < 0x20000)
+    if (romStart > 0xC0200)
     {
-        std::memset(ram + 0xE0000, 0xFF, 0x20000 - low);
+        std::memset(ram + 0xC0200, 0xFF, romStart - 0xC0200);
     }
 
     // процессор начинает с F000:FFF0, как после включения
@@ -2010,6 +2462,8 @@ void PcMachine::FreeDeleter::operator()(uint8_t* p) const
 
 bool PcMachine::MmioRead32(uint32_t a, uint32_t& value)
 {
+    DevLock lock(*this);
+
     mmioCount[(a >> 12) & 0xFFFF]++;
 
     if (virtioGpu.enabled && a - VirtioGpuBase() < PcVirtioGpu::Size)
@@ -2078,7 +2532,7 @@ bool PcMachine::MmioRead32(uint32_t a, uint32_t& value)
         }
     }
 
-    if (a >= PcHpet::Base && a < PcHpet::Base + 0x400)
+    if (config.hpetEnabled && a >= PcHpet::Base && a < PcHpet::Base + 0x400)
     {
         value = hpet.Read(a - PcHpet::Base);
         return true;
@@ -2094,15 +2548,27 @@ bool PcMachine::MmioRead32(uint32_t a, uint32_t& value)
             return true;
         }
     }
+
+    if (usb.enabled)
+    {
+        uint32_t base = pci.Bar(PcEhci::Devfn, 0) & ~(PcEhci::Size - 1);
+
+        if (base && a - base < PcEhci::Size)
+        {
+            value = usb.Read(a - base);
+            return true;
+        }
+    }
     if (a >= PcIoApic::Base && a < PcIoApic::Base + 0x20)
     {
         value = ioapic.Read(a - PcIoApic::Base);
         return true;
     }
 
-    if (lapic.GloballyEnabled() && a >= lapic.Base() && a < lapic.Base() + 0x1000)
+    // LAPIC того процессора, который обращается
+    if (PcLapic& la = *lapics[CurIndex()]; la.GloballyEnabled() && a >= la.Base() && a < la.Base() + 0x1000)
     {
-        value = lapic.Read(a - lapic.Base());
+        value = la.Read(a - la.Base());
         return true;
     }
 
@@ -2112,6 +2578,8 @@ bool PcMachine::MmioRead32(uint32_t a, uint32_t& value)
 
 bool PcMachine::MmioWrite32(uint32_t a, uint32_t value)
 {
+    DevLock lock(*this);
+
     mmioCount[(a >> 12) & 0xFFFF]++;
 
     if (virtioGpu.enabled && a - VirtioGpuBase() < PcVirtioGpu::Size)
@@ -2183,7 +2651,7 @@ bool PcMachine::MmioWrite32(uint32_t a, uint32_t value)
         }
     }
 
-    if (a >= PcHpet::Base && a < PcHpet::Base + 0x400)
+    if (config.hpetEnabled && a >= PcHpet::Base && a < PcHpet::Base + 0x400)
     {
         hpet.Write(a - PcHpet::Base, value);
         return true;
@@ -2199,15 +2667,26 @@ bool PcMachine::MmioWrite32(uint32_t a, uint32_t value)
             return true;
         }
     }
+
+    if (usb.enabled)
+    {
+        uint32_t base = pci.Bar(PcEhci::Devfn, 0) & ~(PcEhci::Size - 1);
+
+        if (base && a - base < PcEhci::Size)
+        {
+            usb.Write(a - base, value);
+            return true;
+        }
+    }
     if (a >= PcIoApic::Base && a < PcIoApic::Base + 0x20)
     {
         ioapic.Write(a - PcIoApic::Base, value);
         return true;
     }
 
-    if (lapic.GloballyEnabled() && a >= lapic.Base() && a < lapic.Base() + 0x1000)
+    if (PcLapic& la = *lapics[CurIndex()]; la.GloballyEnabled() && a >= la.Base() && a < la.Base() + 0x1000)
     {
-        lapic.Write(a - lapic.Base(), value);
+        la.Write(a - la.Base(), value);
         return true;
     }
 

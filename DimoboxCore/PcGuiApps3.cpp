@@ -1,5 +1,6 @@
 ﻿#include "PcGui.h"
 #include "PcGuiFont.h"
+#include "PcGuiText.h"
 #include "PcMedia.h"
 #include "Lang.h"
 
@@ -140,7 +141,7 @@ std::vector<PcCoreGui::MediaFile> PcCoreGui::FolderFiles(const char* const* exte
 }
 
 
-void PcCoreGui::DrawImageFit(const std::vector<uint32_t>& px, int iw, int ih, int x, int y, int w, int h)
+void PcCoreGui::DrawImageFit(const std::vector<uint32_t>& px, int iw, int ih, int x, int y, int w, int h, bool clip)
 {
     if (px.empty() || iw <= 0 || ih <= 0 || w <= 0 || h <= 0)
     {
@@ -152,7 +153,11 @@ void PcCoreGui::DrawImageFit(const std::vector<uint32_t>& px, int iw, int ih, in
     int ox = x + (w - dw) / 2, oy = y + (h - dh) / 2;
     uint32_t* fb = Frame();
 
-    for (int yy = 0; yy < dh; yy++)
+    const int left = std::max(0, clip ? textClipX - ox : -ox);
+    const int top = std::max(0, clip ? textClipY - oy : -oy);
+    const int right = std::min(dw, (clip ? std::min(width, textClipX + textClipW) : width) - ox);
+    const int bottom = std::min(dh, (clip ? std::min(height, textClipY + textClipH) : height) - oy);
+    for (int yy = top; yy < bottom; yy++)
     {
         int fy = oy + yy;
 
@@ -163,7 +168,7 @@ void PcCoreGui::DrawImageFit(const std::vector<uint32_t>& px, int iw, int ih, in
 
         const uint32_t* row = px.data() + (size_t)std::min(ih - 1, (int)(yy / k)) * iw;
 
-        for (int xx = 0; xx < dw; xx++)
+        for (int xx = left; xx < right; xx++)
         {
             int fx = ox + xx;
 
@@ -248,7 +253,7 @@ void PcCoreGui::LoadIcons()
         {
             int app = 0, x = -1, y = -1;
             in >> app >> x >> y;
-            if (app >= 0 && app < 16) { iconPos[app][0] = x; iconPos[app][1] = y; }
+            if (app >= 0 && app < 96) { iconPos[app][0] = x; iconPos[app][1] = y; }
         }
     }
 }
@@ -269,7 +274,7 @@ void PcCoreGui::SaveIcons()
 
     out << "size " << iconSize << "\nsort " << iconSort << "\n";
 
-    for (int app = 0; app < 16; app++)
+    for (int app = 0; app < 96; app++)
     {
         if (iconPos[app][0] >= 0)
         {
@@ -1045,6 +1050,7 @@ void PcCoreGui::LoadGuiSettings()
         int v = std::atoi(line.c_str() + eq + 1);
 
         if (key == "accent") accentIndex = v;
+        else if (key == "font") fontFamily = std::clamp(v, 0, 2);
         else if (key == "mouse") mouseSpeed = std::clamp(v, 25, 400);
         else if (key == "startupSound") startupSound = v != 0;
         else if (key == "dpi") uiScale = std::clamp(v / 25 * 25, 100, 300);
@@ -1060,7 +1066,7 @@ void PcCoreGui::SaveGuiSettings()
 
     if (!file.empty())
     {
-        std::ofstream(Utf8Path(file)) << "accent=" << accentIndex << "\nmouse=" << mouseSpeed << "\nstartupSound=" << (startupSound ? 1 : 0) << "\ndpi=" << uiScale << "\n";
+        std::ofstream(Utf8Path(file)) << "font=" << fontFamily << "\naccent=" << accentIndex << "\nmouse=" << mouseSpeed << "\nstartupSound=" << (startupSound ? 1 : 0) << "\ndpi=" << uiScale << "\n";
     }
 }
 
@@ -1085,6 +1091,19 @@ void PcCoreGui::DrawSettings(int x, int y, int w, int h)
     if (uiScale < MaxUiScale())
     {
         appButtons.push_back({ x + w - 38, cy, 30, 24, CmdMedia + 491, "+" });
+    }
+    cy += 36;
+
+    title(cy, "Interface font");
+    cy += 22;
+    const char* fontNames[] = { "Sans serif", "Serif", "Monospace" };
+    int fx = x + 8;
+    for (int i = 0; i < 3; i++)
+    {
+        int fw = TextWidth(fontNames[i]) + 16;
+        DrawButton(fx, cy, fw, 24, fontNames[i], fontFamily == i);
+        appButtons.push_back({ fx, cy, fw, 24, CmdMedia + 480 + i, fontNames[i] });
+        fx += fw + 6;
     }
     cy += 36;
 
@@ -1231,6 +1250,12 @@ void PcCoreGui::SettingsCommand(int command)
     else if (command == 61)
     {
         OpenApp(App::Photos);
+    }
+    else if (command >= 80 && command <= 82)
+    {
+        fontFamily = command - 80;
+        PcGuiText::SetFamily(fontFamily);
+        webLayoutWidth = -1;
     }
     else if (command == 90 || command == 91)
     {

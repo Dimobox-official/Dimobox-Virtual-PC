@@ -16,12 +16,17 @@
 #include "PcBios.h"
 #include "PcDisk.h"
 
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+
+#ifdef __ANDROID__
+BOOL DimoboxCopyImage(const char* from, const char* to, BOOL failIfExists);
+#endif
 
 
 // ============================================================
@@ -35,7 +40,7 @@ namespace
 {
     const uint32_t Magic = 0x534D4244;      // "DBMS"
     // 2: добавлен Intel HD Audio (снимки версии 1 загружаются, звук HDA при этом сбрасывается)
-    const uint32_t Version = 4;     // 3: + видеокарта Cirrus; 4: OPL3 (2 банка регистров, 36 операторов), Voodoo
+    const uint32_t Version = 8;     // 3: + видеокарта Cirrus; 4: OPL3 (2 банка регистров, 36 операторов), Voodoo; 5: число процессоров, второй процессор
 
     // часы steady_clock в микросекундах (так считают APIC, HPET и звук)
     double SteadyUs()
@@ -48,6 +53,24 @@ namespace
     std::filesystem::path PathOf(const std::string& utf8)
     {
         return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
+    }
+
+    bool CopySnapshotDisk(const std::filesystem::path& from, const std::filesystem::path& to, std::string& error)
+    {
+#ifdef __ANDROID__
+        if (DimoboxCopyImage(from.c_str(), to.c_str(), FALSE))
+        {
+            return true;
+        }
+        error = std::error_code(errno, std::generic_category()).message();
+#else
+        if (CopyFileW(from.c_str(), to.c_str(), FALSE))
+        {
+            return true;
+        }
+        error = std::error_code((int)GetLastError(), std::system_category()).message();
+#endif
+        return false;
     }
 
     // файл состояния с большим буфером (запись и чтение гигабайт ОЗУ гостя страницами по 4 КБ)
@@ -72,95 +95,70 @@ namespace
         return f;
     }
 
-    // обнулить страницу, только если в ней что-то есть: чтение свежей (ещё не тронутой) памяти не заставляет
-    // систему выделять под неё страницу, а запись нулей — заставляет (гигабайты ОЗУ гостя на телефоне)
-    void ClearPage(uint8_t* page, size_t n)
-    {
-        for (size_t k = 0; k + 8 <= n; k += 8)
-        {
-            uint64_t v = 0;
-            std::memcpy(&v, page + k, 8);
-
-            if (v != 0)
-            {
-                std::memset(page, 0, n);
-                return;
-            }
-        }
-
-        for (size_t k = n & ~(size_t)7; k < n; k++)
-        {
-            page[k] = 0;
-        }
-    }
+    // Сравнение целой страницы использует векторизованный memcmp. Чтение
+    // незатронутых страниц не выделяет физическую память под нули.
+    alignas(64) constexpr uint8_t ZeroPage[4096] = {};
 }
 
 
 void PcState::Memory(uint8_t* p, uint64_t size)
 {
-    uint64_t pages = (size + 4095) / 4096;
-
+    constexpr size_t pageSize = sizeof(ZeroPage);
+    const uint64_t expected = size / pageSize + (size % pageSize != 0);
+    uint64_t pages = expected;
     Pod(pages);
-
-    if (saving)
+    // В файле число страниц должно точно совпадать с уже выделенным буфером.
+    if (!ok || pages != expected)
     {
-        // список ненулевых страниц: номер, затем 4 КБ; в конце — номер ~0
-        for (uint64_t i = 0; i < pages; i++)
-        {
-            const uint8_t* page = p + i * 4096;
-            size_t n = (size_t)std::min<uint64_t>(4096, size - i * 4096);
-            bool zero = true;
-
-            for (size_t k = 0; k < n && zero; k += 8)
-            {
-                uint64_t v = 0;
-                std::memcpy(&v, page + k, std::min<size_t>(8, n - k));
-                zero = v == 0;
-            }
-
-            if (!zero)
-            {
-                Pod(i);
-                Bytes(const_cast<uint8_t*>(page), n);
-            }
-        }
-
-        uint64_t end = ~0ull;
-        Pod(end);
+        ok = false;
         return;
     }
 
-    // страницы в файле идут по возрастанию: промежутки между ними — нулевые
-    uint64_t next = 0;
-
-    auto clearTo = [&](uint64_t end)
+    auto length = [size](uint64_t i)
     {
-        for (; next < end; next++)
-        {
-            ClearPage(p + next * 4096, (size_t)std::min<uint64_t>(4096, size - next * 4096));
-        }
+        return (size_t)std::min<uint64_t>(sizeof(ZeroPage), size - i * sizeof(ZeroPage));
     };
 
-    for (;;)
+    if (saving)
+    {
+        for (uint64_t i = 0; ok && i < pages; i++)
+        {
+            uint8_t* page = p + i * pageSize;
+            const size_t n = length(i);
+            if (std::memcmp(page, ZeroPage, n) != 0)
+            {
+                Pod(i);
+                Bytes(page, n);
+            }
+        }
+        uint64_t end = ~0ull;
+        if (ok) Pod(end);
+        return;
+    }
+
+    uint64_t next = 0;
+    while (ok)
     {
         uint64_t i = 0;
-
         Pod(i);
-
-        if (!ok || i == ~0ull)
-        {
-            clearTo(pages);
-            return;
-        }
-
-        if (i >= pages || i < next)
+        if (!ok || (i != ~0ull && (i >= pages || i < next)))
         {
             ok = false;
             return;
         }
 
-        clearTo(i);
-        Bytes(p + i * 4096, (size_t)std::min<uint64_t>(4096, size - i * 4096));
+        // Старые ненулевые данные в пропущенных страницах надо стереть,
+        // в том числе в хвосте последней неполной страницы.
+        const uint64_t stop = i == ~0ull ? pages : i;
+        for (; next < stop; next++)
+        {
+            uint8_t* page = p + next * pageSize;
+            const size_t n = length(next);
+            if (std::memcmp(page, ZeroPage, n) != 0) std::memset(page, 0, n);
+        }
+
+        if (i == ~0ull) return;
+        Bytes(p + i * pageSize, length(i));
         next = i + 1;
     }
 }
@@ -342,6 +340,14 @@ void PcAta::Snapshot(PcState& s)
     s.Pod(dmaPending);
     s.Pod(dmaWrite);
     s.Pod(packetDma);
+    // У старых снимков есть только выбранное устройство.
+    if (!s.saving) ResetTaskFile(1 - ((head >> 4) & 1));
+}
+
+
+void PcAta::SnapshotOther(PcState& s)
+{
+    s.Pod(other);
 }
 
 
@@ -556,6 +562,11 @@ void PcSb16::Snapshot(PcState& s)
     s.Deque(pcm);
     s.Pod(pcmRate);
     s.Pod(pcmPos);
+    if (!s.saving)
+    {
+        pcmStreaming = active && autoInit;
+        pcmPrimed = !pcm.empty();
+    }
 }
 
 
@@ -682,6 +693,82 @@ void PcCpu::Snapshot(PcState& s)
 }
 
 
+// остальные процессоры (SMP): регистры, LAPIC, ожидание SIPI и ещё не разобранные INIT/SIPI. Процессоры остановлены
+void PcMachine::SnapshotAps(PcState& s)
+{
+    for (int i = 1; i < cpuCount; i++)
+    {
+        PcCpu& c = *cpus[i];
+
+        s.Tag(0x41503031);
+        c.Snapshot(s);
+        lapics[i]->Snapshot(s);
+        s.Pod(c.waitSipi);
+
+        std::vector<PcCpu::SmpMsg> keep;
+
+        if (s.saving)
+        {
+            std::lock_guard<std::mutex> lock(c.smpMutex);
+
+            for (const auto& msg : c.smpBox)
+            {
+                if (msg.kind == PcCpu::SmpInit || msg.kind == PcCpu::SmpSipi) keep.push_back(msg);
+            }
+        }
+
+        uint32_t count = (uint32_t)keep.size();
+
+        s.Pod(count);
+        keep.resize(count);
+
+        for (auto& msg : keep)
+        {
+            s.Pod(msg.kind);
+            s.Pod(msg.a);
+            s.Pod(msg.b);
+        }
+
+        if (!s.saving)
+        {
+            // TSC у всех процессоров общий (Windows проверяет синхронность)
+            c.tscOffset = cpu.tscOffset;
+
+            std::lock_guard<std::mutex> lock(c.smpMutex);
+
+            c.smpBox = keep;
+            c.smpAny.store(!keep.empty(), std::memory_order_release);
+        }
+    }
+
+    if (!s.saving)
+    {
+        // барьеры памяти — если какой-то из остальных процессоров уже запущен
+        bool live = false;
+
+        for (int i = 1; i < cpuCount; i++)
+        {
+            live = live || !cpus[i]->waitSipi;
+        }
+
+        // старые сообщения о коде и чужие страницы JIT — недействительны (JIT строится заново)
+        for (int i = 0; i < cpuCount; i++)
+        {
+            cpus[i]->smpLive = live;
+            std::fill(cpus[i]->jitForeign.begin(), cpus[i]->jitForeign.end(), 0);
+
+            if (i == 0)
+            {
+                std::lock_guard<std::mutex> lock(cpus[0]->smpMutex);
+
+                cpus[0]->smpBox.clear();
+                cpus[0]->smpAny.store(false, std::memory_order_release);
+            }
+        }
+    }
+}
+
+
 void PcBios::Snapshot(PcState& s)
 {
     s.Tag(0x42494F31);
@@ -697,16 +784,81 @@ void PcBios::Snapshot(PcState& s)
 
 bool PcMachine::SaveState(const std::string& dir, std::string& error, bool disks)
 {
-    if (bios.CurrentApplet() != PcBios::Applet::None)
+    std::error_code ec;
+    auto targetFolder = PathOf(dir).lexically_normal();
+    if (targetFolder.filename().empty())
     {
-        error = "A snapshot can be taken while the guest operating system runs (not in BIOS screens or Dimobox Core).";
+        targetFolder = targetFolder.parent_path();
+    }
+    if (targetFolder.empty() || targetFolder == targetFolder.root_path() || targetFolder.filename() == "." || targetFolder.filename() == "..")
+    {
+        error = "Choose a separate folder for the snapshot.";
         return false;
     }
 
-    std::error_code ec;
-    std::filesystem::path folder = PathOf(dir);
+    // Не заменять произвольную папку, переданную через командную строку.
+    const auto targetStatus = std::filesystem::symlink_status(targetFolder, ec);
+    if (ec == std::errc::no_such_file_or_directory)
+    {
+        ec.clear();
+    }
+    if (std::filesystem::is_directory(targetStatus))
+    {
+        std::filesystem::directory_iterator it(targetFolder, ec), end;
+        if (!ec && it != end &&
+            !std::filesystem::is_regular_file(std::filesystem::symlink_status(targetFolder / "state.bin", ec)))
+        {
+            error = "The destination is neither empty nor an existing snapshot.";
+            return false;
+        }
+        for (; !ec && it != end; it.increment(ec))
+        {
+            const auto& path = it->path();
+            const auto name = path.filename();
+            const auto stem = path.stem();
+            bool scsiCopy = false;
+            for (int i = 0; i < 7; ++i)
+            {
+                if (!scsiDisks[i].IsOpen()) continue;
+                auto expected = std::filesystem::path("disk" + std::to_string(i + 2));
+                expected += PathOf(scsiDisks[i].path).extension();
+                if (name == expected) scsiCopy = true;
+            }
+            if (!std::filesystem::is_regular_file(it->symlink_status(ec)) ||
+                (name != "state.bin" && name != "state.bin.tmp" && stem != "disk0" && stem != "disk1" && !scsiCopy))
+            {
+                error = "The snapshot folder contains files that Dimobox cannot replace safely.";
+                return false;
+            }
+        }
+    }
+    else if (std::filesystem::exists(targetStatus))
+    {
+        error = "The snapshot path is not a directory.";
+        return false;
+    }
 
-    std::filesystem::create_directories(folder, ec);
+    const auto parent = targetFolder.parent_path();
+    if (!ec && !parent.empty())
+    {
+        std::filesystem::create_directories(parent, ec);
+    }
+    auto folder = targetFolder;
+    folder += ".packing-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    if (ec || !std::filesystem::create_directory(folder, ec))
+    {
+        error = "Cannot create a temporary snapshot folder: " + ec.message();
+        return false;
+    }
+    struct Cleanup
+    {
+        const std::filesystem::path& path;
+        ~Cleanup()
+        {
+            std::error_code ignored;
+            std::filesystem::remove_all(path, ignored);
+        }
+    } cleanup{ folder };
 
     FlushDisks();
 
@@ -741,6 +893,20 @@ bool PcMachine::SaveState(const std::string& dir, std::string& error, bool disks
     s.Pod(nowUs);
     s.Pod(nowPit);
 
+    // версия 5: число процессоров
+    uint32_t cpus32 = (uint32_t)cpuCount;
+
+    s.Pod(cpus32);
+    uint32_t hardware = (config.modem ? 8u : 0u) | (config.isaOnly ? 1u : 0u) | (config.scsi ? 2u : 0u) |
+        (sharedOnPrimary ? 4u : 0u);
+    s.Pod(hardware);
+    for (const auto& target : scsi.targets)
+    {
+        uint64_t blocks = target.read ? target.blocks : 0;
+        uint32_t blockSize = target.blockSize;
+        s.Pod(blocks); s.Pod(blockSize);
+    }
+
     cpu.Snapshot(s);
     pic.Snapshot(s);
     pit.Snapshot(s);
@@ -752,11 +918,13 @@ bool PcMachine::SaveState(const std::string& dir, std::string& error, bool disks
     pci.Snapshot(s);
     acpiPm.Snapshot(s);
     lapic.Snapshot(s);
+    SnapshotAps(s);
     ioapic.Snapshot(s);
     hpet.Snapshot(s);
     fwcfg.Snapshot(s);
     ahci.Snapshot(s);
     sb16.Snapshot(s);
+    scsi.Snapshot(s);
     net.Snapshot(s);
     hda.Snapshot(s);
     bios.Snapshot(s);
@@ -770,6 +938,17 @@ bool PcMachine::SaveState(const std::string& dir, std::string& error, bool disks
     if (vmsvga.enabled)
     {
         vmsvga.Snapshot(s);
+    }
+
+    if (dgpu.enabled)
+    {
+        dgpu.Snapshot(s);
+    }
+
+    // USB-раздел есть, только если контроллер был при сохранении (теперь он включён по умолчанию: старые снимки — без него)
+    if (s.saving ? usb.enabled : s.PeekTag(0x55534231))
+    {
+        usb.Snapshot(s);
     }
 
     s.Tag(0x4D434831);
@@ -793,28 +972,60 @@ bool PcMachine::SaveState(const std::string& dir, std::string& error, bool disks
     s.Memory(ram, (uint64_t)ramSize + highSize);
     s.Memory(vram.data(), vram.size());
 
+    SnapshotSerial(s);
+    bios.SnapshotApplet(s);
+    // Необязательное расширение в конце v8. Старые версии заканчивают чтение после апплета.
+    s.Tag(0x41544132);
+    ata.SnapshotOther(s);
+    ata2.SnapshotOther(s);
+
     // копии дисков: снимок вместе с данными на них (образ открыт без общего доступа — закрыть на время копии)
-    for (int d = 0; d < 2 && disks; d++)
+    for (int d = 0; d < 9 && disks; d++)
     {
-        if (!hdd[d].IsOpen() || hdd[d].path.empty())
+        // Общая папка — живая виртуальная FAT, её путь ведёт к каталогу, а не файлу.
+        if (d == 1 && sharedReady) continue;
+        PcDisk& disk = d < 2 ? hdd[d] : scsiDisks[d - 2];
+        if (!disk.IsOpen() || disk.path.empty())
         {
             continue;
         }
 
-        std::string path = hdd[d].path;
+        std::string path = disk.path;
         std::filesystem::path source = PathOf(path);
 
-        hdd[d].Close();
+#ifndef __ANDROID__
+        // снимок хранит полную копию образа диска: заранее проверить место (иначе копия обрывается на середине)
+        std::error_code sec;
+        uint64_t need = std::filesystem::file_size(source, sec);
+        std::filesystem::space_info room = std::filesystem::space(folder, sec);
 
-        bool copied = CopyFileW(source.c_str(), (folder / (L"disk" + std::to_wstring(d) + source.extension().wstring())).c_str(), FALSE) != FALSE;
-
-        hdd[d].Open(path, false);
-
-        if (!copied)
+        if (!sec && need > 0 && room.available < need + (64ull << 20))
         {
             std::fclose(s.file);
-            error = "Cannot copy the hard disk image into the snapshot (not enough space?).";
-            std::filesystem::remove_all(folder, ec);
+            char text[256];
+            std::snprintf(text, sizeof(text), "Not enough free space for the snapshot: it keeps a full copy of the hard disk image "
+                "(%.1f GB needed, %.1f GB free).", need / 1073741824.0, room.available / 1073741824.0);
+            error = text;
+            return false;
+        }
+
+#endif
+
+        const auto destination = folder / (std::filesystem::path("disk" + std::to_string(d)) += source.extension());
+#ifdef __ANDROID__
+        const bool copied = CopySnapshotDisk(source, destination, error);
+        const bool reopened = true;
+#else
+        disk.Close();
+        const bool copied = CopySnapshotDisk(source, destination, error);
+        const bool reopened = disk.Open(path, false);
+#endif
+
+        if (!copied || !reopened)
+        {
+            std::fclose(s.file);
+            error = !copied ? "Cannot copy the hard disk image into the snapshot: " + error :
+                "Cannot reopen the hard disk image after saving the snapshot.";
             return false;
         }
     }
@@ -833,10 +1044,40 @@ bool PcMachine::SaveState(const std::string& dir, std::string& error, bool disks
     if (!written)
     {
         error = "Cannot write state.bin in the snapshot folder.";
-        std::filesystem::remove_all(folder, ec);
         return false;
     }
 
+    auto previous = folder;
+    previous += ".previous";
+    const bool hadPrevious = std::filesystem::exists(targetFolder, ec);
+    if (!ec && hadPrevious)
+    {
+        std::filesystem::rename(targetFolder, previous, ec);
+    }
+    if (ec)
+    {
+        error = "Cannot replace the previous snapshot: " + ec.message();
+        return false;
+    }
+
+    std::filesystem::rename(folder, targetFolder, ec);
+    if (ec)
+    {
+        error = "Cannot publish the snapshot: " + ec.message();
+        if (hadPrevious)
+        {
+            std::filesystem::rename(previous, targetFolder, ec);
+            if (ec)
+            {
+                error += ". The previous snapshot is in " + previous.filename().string();
+            }
+        }
+        return false;
+    }
+    if (hadPrevious)
+    {
+        std::filesystem::remove_all(previous, ec);
+    }
     return true;
 }
 
@@ -880,9 +1121,55 @@ bool PcMachine::LoadState(const std::string& dir, std::string& error)
 
     s.version = version;
 
-    if (!s.ok || magic != Magic || (version != Version && version != 1 && version != 2 && version != 3))
+    if (!s.ok || magic != Magic || (version != Version && version != 1 && version != 2 && version != 3 && version != 4 && version != 5 && version != 6 && version != 7))
     {
         error = "The snapshot was made by another version of Dimobox.";
+        return false;
+    }
+
+    uint32_t cpus32 = 1;
+
+    if (version >= 5)
+    {
+        s.Pod(cpus32);
+    }
+
+    bool primaryShare = false;
+    if (version >= 8)
+    {
+        uint32_t hardware = 0;
+        s.Pod(hardware);
+        primaryShare = (hardware & 4u) != 0;
+        if (primaryShare && (!sharedReady || pci.ahci || usbDisk.IsOpen() || !hdd[0].IsOpen()))
+        {
+            error = "Restore the shared folder and primary IDE disk without a USB disk before loading this snapshot.";
+            return false;
+        }
+        if ((hardware & ~4u) != ((config.modem ? 8u : 0u) | (config.isaOnly ? 1u : 0u) | (config.scsi ? 2u : 0u)))
+        {
+            error = "The machine bus, modem or SCSI controller was changed after the snapshot.";
+            return false;
+        }
+        for (const auto& target : scsi.targets)
+        {
+            uint64_t blocks = 0; uint32_t blockSize = 0;
+            s.Pod(blocks); s.Pod(blockSize);
+            if (blocks != (target.read ? target.blocks : 0) || blockSize != target.blockSize)
+            {
+                error = "The SCSI devices were changed after the snapshot.";
+                return false;
+            }
+        }
+    }
+    else if (config.isaOnly || config.scsi || config.modem)
+    {
+        error = "A cold boot is required after changing the machine bus or SCSI controller.";
+        return false;
+    }
+
+    if (cpus32 != (uint32_t)cpuCount)
+    {
+        error = "The number of processors of the machine was changed after the snapshot.";
         return false;
     }
 
@@ -893,45 +1180,62 @@ bool PcMachine::LoadState(const std::string& dir, std::string& error)
     }
 
     // диски — обратно из снимка
-    for (int d = 0; d < 2; d++)
+    for (int d = 0; d < 9; d++)
     {
-        if (!hdd[d].IsOpen() || hdd[d].path.empty())
+        if (d == 1 && sharedReady) continue;
+        PcDisk& disk = d < 2 ? hdd[d] : scsiDisks[d - 2];
+        if (!disk.IsOpen() || disk.path.empty())
         {
             continue;
         }
 
-        std::string path = hdd[d].path;
+        std::string path = disk.path;
         std::filesystem::path target = PathOf(path);
-        std::filesystem::path copy = folder / (L"disk" + std::to_wstring(d) + target.extension().wstring());
+        std::filesystem::path copy = folder / (std::filesystem::path("disk" + std::to_string(d)) += target.extension());
 
         if (!std::filesystem::exists(copy, ec))
         {
             continue;
         }
 
-        hdd[d].Close();
+        const bool volatileWrites = disk.volatileWrites;
+        if (disk.readOnly && !volatileWrites)
+        {
+            error = "Cannot restore the hard disk image: it is read-only.";
+            return false;
+        }
+        disk.Close();
 
         // замеры (DIMOBOX_DISK_VOLATILE): запись в память — копия из снимка открывается как есть, без копирования
-        if (hdd[d].volatileWrites)
+        if (volatileWrites)
         {
             auto u8 = copy.u8string();
-            hdd[d].Open(std::string(u8.begin(), u8.end()), false);
+            if (!disk.Open(std::string(u8.begin(), u8.end()), false))
+            {
+                error = "Cannot open the hard disk image from the snapshot.";
+                disk.Open(path, false);
+                return false;
+            }
             continue;
         }
 
-        bool copied = CopyFileW(copy.c_str(), target.c_str(), FALSE) != FALSE;
+        const bool copied = CopySnapshotDisk(copy, target, error);
+        const bool reopened = disk.Open(path, false);
 
-        hdd[d].Open(path, false);
-
-        if (!copied)
+        if (!copied || !reopened)
         {
-            error = "Cannot restore the hard disk image (is the file in use?).";
+            error = !copied ? "Cannot restore the hard disk image: " + error :
+                "Cannot reopen the restored hard disk image.";
             return false;
         }
     }
 
     s.usShift = SteadyUs() - savedUs;
     s.pitShift = (int64_t)(pit.Clock() - savedPit);
+
+    // У старых снимков общая папка всегда была на вторичном канале.
+    // Переставляем диск до чтения регистров, включая незавершённые PIO/DMA.
+    if (sharedReady && sharedOnPrimary != primaryShare) ConnectShared(primaryShare);
 
     cpu.Snapshot(s);
     pic.Snapshot(s);
@@ -944,11 +1248,19 @@ bool PcMachine::LoadState(const std::string& dir, std::string& error)
     pci.Snapshot(s);
     acpiPm.Snapshot(s);
     lapic.Snapshot(s);
+
+    if (version >= 5)
+    {
+        SnapshotAps(s);
+    }
+
     ioapic.Snapshot(s);
     hpet.Snapshot(s);
     fwcfg.Snapshot(s);
     ahci.Snapshot(s);
     sb16.Snapshot(s);
+    if (version >= 8) scsi.Snapshot(s);
+    else scsi.Reset();
     net.Snapshot(s);
 
     if (version >= 2)
@@ -977,6 +1289,17 @@ bool PcMachine::LoadState(const std::string& dir, std::string& error)
         vmsvga.Snapshot(s);
     }
 
+    if (dgpu.enabled)
+    {
+        dgpu.Snapshot(s);
+    }
+
+    // USB-раздел есть, только если контроллер был при сохранении (теперь он включён по умолчанию: старые снимки — без него)
+    if (s.saving ? usb.enabled : s.PeekTag(0x55534231))
+    {
+        usb.Snapshot(s);
+    }
+
     s.Tag(0x4D434831);
     s.Pod(a20Mask);
     s.Pod(port61);
@@ -998,6 +1321,17 @@ bool PcMachine::LoadState(const std::string& dir, std::string& error)
     s.Memory(ram, (uint64_t)ramSize + highSize);
     s.Memory(vram.data(), vram.size());
 
+    if (version >= 6) SnapshotSerial(s);
+    else ResetSerial();
+    if (version >= 7) bios.SnapshotApplet(s);
+    else bios.SetApplet(PcBios::Applet::None);
+    if (version >= 8 && s.Left())
+    {
+        s.Tag(0x41544132);
+        ata.SnapshotOther(s);
+        ata2.SnapshotOther(s);
+    }
+
     if (!s.ok)
     {
         error = "The snapshot file is damaged; the machine will be reset.";
@@ -1007,9 +1341,12 @@ bool PcMachine::LoadState(const std::string& dir, std::string& error)
 
     // базы устройств из PCI, кэши процессора
     SyncPci();
-    cpu.FlushTlb();
-    cpu.JitFlush();
-    bios.SetApplet(PcBios::Applet::None);
+
+    for (int i = 0; i < cpuCount; i++)
+    {
+        cpus[i]->FlushTlb();
+        cpus[i]->JitFlush();
+    }
 
     return true;
 }

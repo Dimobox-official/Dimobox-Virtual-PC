@@ -1,0 +1,16 @@
+svga3d: software rasterizer
+FAIL overlapping rows
+FAIL DXT5 edge blocks
+PASS 16/32-bit clear and present
+PASS 16/32-bit clear and present
+FAIL 16/32-bit clear and present
+FAIL 16/32-bit clear and present
+FAIL 16/32-bit clear and present
+FAIL 16/32-bit clear and present
+FAIL linear StretchRect
+FAIL point StretchRect
+PASS clear/readback/present including final pixel
+SURFACE,800,600,36,0.49176 ms per operation
+PASS clear/readback/present including final pixel
+SURFACE,1280,720,36,0.92999 ms per operation
+GPU readbacks 0, failures 8

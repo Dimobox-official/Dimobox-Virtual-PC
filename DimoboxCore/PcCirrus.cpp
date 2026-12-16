@@ -585,7 +585,7 @@ void PcCirrus::DirectChanged()
     if (directMapped)
     {
         directMapped = false;
-        m.cpu.FlushHostPages();
+        m.FlushHostAll();
     }
 }
 

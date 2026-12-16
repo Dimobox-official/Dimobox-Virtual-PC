@@ -182,23 +182,10 @@ void PcCpu::FpuCheckPending()
 }
 
 
+// регистр занят (класс значения — только в слове тегов, см. FpuStoreEnv)
 void PcCpu::FpuSetTag(int i)
 {
-    int phys = (fpu.top + i) & 7;
-    double v = fpu.st[phys];
-
-    if (v == 0.0)
-    {
-        fpu.tag[phys] = 1;
-    }
-    else if (!std::isfinite(v) || std::fpclassify(v) == FP_SUBNORMAL)
-    {
-        fpu.tag[phys] = 2;
-    }
-    else
-    {
-        fpu.tag[phys] = 0;
-    }
+    fpu.tag[(fpu.top + i) & 7] = 0;
 }
 
 
@@ -484,7 +471,11 @@ void PcCpu::FpuStoreEnv(const ModRM& mr, bool saveRegs)
 
     for (int i = 0; i < 8; i++)
     {
-        tagWord |= (uint16_t)(fpu.tag[i] << (i * 2));
+        // занятый регистр: 0 — число, 1 — ноль, 2 — особое (бесконечность, NaN, денормал) — по значению
+        const double v = fpu.st[i];
+        const int t = fpu.tag[i] == 3 ? 3 : (v == 0.0 ? 1 : ((!std::isfinite(v) || std::fpclassify(v) == FP_SUBNORMAL) ? 2 : 0));
+
+        tagWord |= (uint16_t)(t << (i * 2));
     }
 
     uint32_t values[7] = { fpu.cw, FpuStatus(), tagWord, fpu.fip,

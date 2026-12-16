@@ -1,0 +1,7 @@
+Windows AMD64, 9 files extracted and checked.
+Full filename list matches Dimobox-Windows-x64.zip.
+Guest Additions ISO, SDL2 and all five license files match the prior ZIP byte for byte.
+The ISO also matches the previous standalone ISO.
+Both PE images are AMD64 and match the tested Release build.
+Previous ZIP SHA-256  02ADC7281E2F6335484B41BEC504C80C6ECFFCF14543E937CAB7C4CD48D5DC90
+Current ZIP SHA-256   C8B33A029FFACA661CE13AC4C88B2AAB8D6B79266F9568B639858A418B24539D

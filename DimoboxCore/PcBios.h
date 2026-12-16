@@ -50,7 +50,11 @@ public:
     bool Boot(int from = 0);
 
     // следующее устройство в порядке загрузки: INT 18h (на диске нет системы) пробует его
-    int bootNext = 3;
+    // (4 устройства: порядок из Setup и USB-флешка телефона — сразу после жёсткого диска или первой)
+    int bootNext = 4;
+
+    // загрузка идёт с USB-флешки: она — диск 80h, жёсткий диск C: — 81h (как «подмена дисков» настоящих BIOS)
+    bool usbFirst = false;
 
     // расширенная область данных BIOS (мышь PS/2) по сегменту из 40:0E
     uint8_t* Ebda();
@@ -77,6 +81,7 @@ public:
     void StartApplet(Applet applet, bool reset = true);
 
     void SetApplet(Applet a) { applet = a; }
+    void SnapshotApplet(PcState& s);
 
     // есть ли клавиша в буфере (не забирая её)
     bool TakeKeyPeek(uint16_t& key) { return PeekKey(key); }
@@ -101,6 +106,14 @@ public:
     PcCpu& Processor() { return Cpu(); }
 
     Applet CurrentApplet() const { return applet; }
+
+    // указатель мыши в Setup (точки экрана 640x400): рисуется поверх текста при выводе кадра
+    bool SetupPointer(int& x, int& y) const
+    {
+        x = setupMouseX;
+        y = setupMouseY;
+        return applet == Applet::Setup && setupMouseShown;
+    }
 
     static const uint16_t AppletLoop = 0x2200;
 
@@ -300,6 +313,9 @@ private:
     // ---- диски ----
     void Disk();
     PcDisk* DiskFor(uint8_t drive, bool& exists);
+
+    // жёсткий диск BIOS номер n (80h + n): C:, общая папка, USB-флешка — в порядке номеров; nullptr — нет
+    PcDisk* BiosHdd(int n);
     void DiskResult(uint8_t drive, uint8_t status);
     bool TransferSectors(PcDisk* disk, uint64_t lba, uint32_t count, uint32_t linear, bool write);
     void CopyToGuest(uint32_t linear, const uint8_t* data, size_t bytes);

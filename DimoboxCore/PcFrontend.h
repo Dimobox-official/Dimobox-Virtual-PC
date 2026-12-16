@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include "PcVideoLimits.h"
 
 
 class SDLWindow;
@@ -18,9 +19,12 @@ int RunPcMachine(
 );
 
 
-// наибольший кадр (режимы VESA до 3840x2160): буфер для RenderPcScreen — не меньше PcMaxFrameWidth * PcMaxFrameHeight
-const int PcMaxFrameWidth = 3840;
-const int PcMaxFrameHeight = 2160;
+// Windows: при падении записать код, адрес и стек в файл path (машина без окна, --pc-headless)
+void InstallCrashReport(const std::wstring& path);
+
+
+// Буфер RenderPcScreen вмещает PcMaxFrameWidth * PcMaxFrameHeight пикселей.
+
 
 // Рисует текущий экран машины в буфер ARGB (размером см. выше). width/height — размер получившегося кадра.
 void RenderPcScreen(

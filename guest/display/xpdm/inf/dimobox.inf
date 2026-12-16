@@ -1,0 +1,82 @@
+; Dimobox GPU - display driver for Windows 2000, XP, Server 2003, Vista, 7 (x86, x64), XPDM
+; Windows 8/10/11 use dimoboxw.inf (WDDM)
+
+[Version]
+Signature="$CHICAGO$"
+Class=Display
+ClassGUID={4d36e968-e325-11ce-bfc1-08002be10318}
+Provider=%Dimobox%
+DriverVer=12/16/2026,1.0.0.2
+CatalogFile=dimobox.cat
+
+[DestinationDirs]
+DefaultDestDir=11
+Dimobox.Miniport=12
+Dimobox.Display=11
+
+[SourceDisksNames]
+1=%DiskName%,,,
+
+[SourceDisksFiles]
+dimobox.sys=1,x86
+dimoboxd.dll=1,x86
+
+[SourceDisksFiles.x86]
+dimobox.sys=1,x86
+dimoboxd.dll=1,x86
+
+[SourceDisksFiles.amd64]
+dimobox.sys=1,amd64
+dimoboxd.dll=1,amd64
+
+[Manufacturer]
+%Dimobox%=Dimobox,NTx86,NTamd64
+
+; Windows 2000
+[Dimobox]
+%Dimobox.DeviceDesc%=Dimobox_Inst, PCI\VEN_D1B0&DEV_0001
+
+[Dimobox.NTx86]
+%Dimobox.DeviceDesc%=Dimobox_Inst, PCI\VEN_D1B0&DEV_0001
+
+[Dimobox.NTamd64]
+%Dimobox.DeviceDesc%=Dimobox_Inst, PCI\VEN_D1B0&DEV_0001
+
+[Dimobox_Inst]
+CopyFiles=Dimobox.Miniport, Dimobox.Display
+FeatureScore=FC
+
+[Dimobox.Miniport]
+dimobox.sys
+
+[Dimobox.Display]
+dimoboxd.dll
+
+[Dimobox_Inst.Services]
+AddService=dimobox, 0x00000002, Dimobox_Service
+
+[Dimobox_Service]
+DisplayName=%Dimobox.SvcDesc%
+ServiceType=1
+StartType=1
+ErrorControl=0
+ServiceBinary=%12%\dimobox.sys
+LoadOrderGroup=Video
+
+[Dimobox_Inst.SoftwareSettings]
+AddReg=Dimobox_SoftwareSettings
+
+[Dimobox_SoftwareSettings]
+HKR,, InstalledDisplayDrivers, %REG_MULTI_SZ%, dimoboxd
+HKR,, VideoDebugLevel, %REG_DWORD%, 0
+HKR,, DefaultSettings.BitsPerPel, %REG_DWORD%, 32
+HKR,, DefaultSettings.XResolution, %REG_DWORD%, 1024
+HKR,, DefaultSettings.YResolution, %REG_DWORD%, 768
+
+[Strings]
+REG_MULTI_SZ=0x00010000
+REG_DWORD=0x00010001
+Dimobox="Dimobox"
+DiskName="Dimobox Guest Additions"
+Dimobox.DeviceDesc="Dimobox GPU"
+Dimobox.SvcDesc="Dimobox GPU"

@@ -1,7 +1,9 @@
 ﻿#include <cstdlib>
 #include "PcPci.h"
+#include "PcVideoLimits.h"
 
 #include <cstring>
+#include <cstdio>
 
 
 namespace
@@ -27,6 +29,7 @@ void PcPci::Reset()
 {
     address = 0;
     functions.clear();
+    if (!enabled) return;
 
     auto add = [&](int dev, int fn, uint16_t vendor, uint16_t device, uint8_t cls, uint8_t sub, uint8_t prog,
         uint8_t revision, uint8_t header)
@@ -119,8 +122,8 @@ void PcPci::Reset()
         Function& f = functions.back();
 
         bar(f, vmsvgaVbox ? 1 : 0, 0xC601, 0x10);
-        bar(f, vmsvgaVbox ? 0 : 1, 0xE0000008, size);
-        bar(f, 2, 0xE0000000 + size, 0x100000);
+        bar(f, vmsvgaVbox ? 0 : 1, PcFramebufferBase(size) | 8u, size);
+        bar(f, 2, PcFramebufferBase(size) + size, 0x100000);
         Put16(f.cfg + 0x2C, vmsvgaVbox ? 0x80EE : 0x15AD);
         Put16(f.cfg + 0x2E, vmsvgaVbox ? 0x0040 : 0x0405);
 
@@ -130,6 +133,27 @@ void PcPci::Reset()
             f.cfg[0x3C] = 11;
             f.cfg[0x3D] = 1;
         }
+    }
+    else if (dimoboxGpu)
+    {
+        // Dimobox GPU: BAR0 — линейный кадр E0000000h (prefetchable), BAR1 — порты регистров C700h, IRQ 11
+        add(2, 0, 0xD1B0, 0x0001, 0x03, 0x00, 0x00, 0x01, 0x00);
+
+        uint32_t size = 1;
+
+        while (size < vramBytes)
+        {
+            size <<= 1;
+        }
+
+        Function& f = functions.back();
+
+        bar(f, 0, PcFramebufferBase(size) | 8u, size);
+        bar(f, 1, 0xC701, 0x10);
+        Put16(f.cfg + 0x2C, 0xD1B0);
+        Put16(f.cfg + 0x2E, 0x0001);
+        f.cfg[0x3C] = 11;
+        f.cfg[0x3D] = 1;
     }
     else
     {
@@ -143,7 +167,7 @@ void PcPci::Reset()
             size <<= 1;
         }
 
-        bar(functions.back(), 0, 0xE0000008, size);
+        bar(functions.back(), 0, PcFramebufferBase(size) | 8u, size);
     }
 
     if (ahci)
@@ -238,6 +262,22 @@ void PcPci::Reset()
         Put16(f.cfg + 0x2E, 0x0000);
         f.cfg[0x3C] = 11;
         f.cfg[0x3D] = 1;
+    }
+
+    if (usb)
+    {
+        // USB 2.0 EHCI (Intel ICH4 82801DB): регистры в памяти, 4 КБ; SBRN 20h — USB 2.0, FLADJ 20h
+        add(10, 0, 0x8086, 0x24CD, 0x0C, 0x03, 0x20, 0x01, 0x00);
+
+        Function& f = functions.back();
+
+        bar(f, 0, 0xFEB40000, 0x1000);
+        Put16(f.cfg + 0x2C, 0x8086);
+        Put16(f.cfg + 0x2E, 0x24CD);
+        f.cfg[0x3C] = 11;
+        f.cfg[0x3D] = 1;
+        f.cfg[0x60] = 0x20;
+        f.cfg[0x61] = 0x20;
     }
 
     if (virtioGpu)
@@ -350,7 +390,7 @@ void PcPci::Reset()
 
 PcPci::Function* PcPci::At(int bus, int devfn)
 {
-    if (bus != 0)
+    if (!enabled || bus != 0)
     {
         return nullptr;
     }
@@ -408,6 +448,7 @@ void PcPci::WriteConfig(int bus, int devfn, int reg, uint32_t value, int bytes)
 
 uint32_t PcPci::Read(uint16_t port, int bytes)
 {
+    if (!enabled) return bytes == 4 ? 0xFFFFFFFFu : bytes == 2 ? 0xFFFFu : 0xFFu;
     if (port == 0xCF8 && bytes == 4)
     {
         return address;
@@ -444,6 +485,7 @@ uint32_t PcPci::Read(uint16_t port, int bytes)
 
 void PcPci::Write(uint16_t port, uint32_t value, int bytes)
 {
+    if (!enabled) return;
     if (port == 0xCF8 && bytes == 4)
     {
         address = value & 0x80FFFFFCu;

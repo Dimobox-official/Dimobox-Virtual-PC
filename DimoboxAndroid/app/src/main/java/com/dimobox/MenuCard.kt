@@ -131,7 +131,7 @@ class MenuCard(private val activity: Activity) {
         val width = minOf(px(480), metrics.widthPixels - px(32))
         val scroll = ScrollView(activity).apply {
             addView(box)
-            background = GradientDrawable().apply { cornerRadius = 28 * dp; setColor(activity.attrColor(R.attr.dbCard)) }
+            background = GradientDrawable().apply { cornerRadius = activity.attrDim(R.attr.dbRadius) * 1.4f; setColor(activity.attrColor(R.attr.dbCard)) }
             clipToOutline = true
             isVerticalFadingEdgeEnabled = true
             setFadingEdgeLength(px(28))

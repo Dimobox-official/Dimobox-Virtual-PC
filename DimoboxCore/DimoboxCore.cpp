@@ -318,28 +318,39 @@ static void PcFromVm(PcConfig& pc, const VmConfig& vm)
     pc.timeOffset = vm.timeOffset;
     pc.secureBoot = vm.secureBoot;
     pc.secureDb = vm.secureDb;
+    pc.scsi = vm.scsi; pc.scsiImages = vm.scsiImages; pc.scsiCd = vm.scsiCd;
+    pc.isaOnly = vm.isaOnly;
     pc.sataMode = vm.sataMode;
     pc.biosRom = vm.biosRom;
     pc.showLogo = vm.showLogo;
     pc.postDelayMs = (int)vm.logoMs;
     pc.numLock = vm.numLock;
+    pc.crt = vm.crt;
     pc.cpuSse = vm.sse;
     pc.jit = vm.jit || vm.turbo;
     pc.turbo = vm.turbo;
+    pc.fastMode = vm.fastMode;
     pc.ac97 = vm.ac97;
     pc.hwAccel = vm.hwAccel;
     pc.win9xLogoFix = vm.win9xLogoFix;
     pc.acpi = vm.acpi;
+    pc.hpetEnabled = vm.hpetEnabled; pc.tscEnabled = vm.tscEnabled; pc.multiThread = vm.multiThread;
     pc.cpu64 = vm.x64;
     pc.pae = vm.pae;
     pc.ioapic = vm.ioapic;
     pc.cpuLimit = (int)vm.cpuLimit;
+    pc.cpus = (int)vm.cpus;
     pc.firmware = vm.firmware;
     pc.uefiImage = vm.uefiImage;
     pc.sound = vm.sound;
     pc.voodoo = vm.voodoo;
     pc.hda = vm.hda;
+    pc.usb = vm.usb;
+    pc.touch = vm.touch;
+    pc.modem = vm.modem;
     pc.network = vm.network;
+    pc.networkMode = vm.networkMode; pc.dnsServer = vm.dnsServer; pc.hostForward = vm.hostForward;
+    pc.forwardBind = vm.forwardBind; pc.tapAdapter = vm.tapAdapter;
     pc.logoImage = vm.logoImage;
     pc.guiWidth = vm.guiWidth;
     pc.guiHeight = vm.guiHeight;
@@ -379,6 +390,20 @@ static std::vector<std::string> Utf8Arguments(int argc, char* argv[])
 }
 
 
+static LONG WINAPI PcTestCrashTrace(EXCEPTION_POINTERS* info)
+{
+    uintptr_t base=(uintptr_t)GetModuleHandleW(nullptr);
+#ifdef _WIN64
+    uintptr_t ip=(uintptr_t)info->ContextRecord->Rip;
+#else
+    uintptr_t ip=(uintptr_t)info->ContextRecord->Eip;
+#endif
+    std::fprintf(stderr,"TEST CRASH code=%08lx RVA=%llx\n",info->ExceptionRecord->ExceptionCode,(unsigned long long)(ip-base));
+    void* frames[32]; USHORT count=CaptureStackBackTrace(0,32,frames,nullptr);
+    for(USHORT n=0;n<count;n++)std::fprintf(stderr,"frame %u address=%p RVA=%llx\n",n,frames[n],(unsigned long long)((uintptr_t)frames[n]-base));
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 int main(int argc, char* argv[])
 {
     // дальше argv — строки UTF-8
@@ -395,9 +420,31 @@ int main(int argc, char* argv[])
     argc = (int)utf8Args.size();
     argv = utf8Argv.data();
 
+    if (argc > 1 && std::string(argv[1]) == "--test-machine-settings")
+    {
+        extern int RunMachineSettingsTests();
+        return RunMachineSettingsTests();
+    }
+    if (argc > 1 && std::string(argv[1]) == "--test-network-settings")
+    {
+        extern bool PcNetworkSettingsTest();
+        return PcNetworkSettingsTest() ? 0 : 1;
+    }
     if (argc > 1 && std::string(argv[1]) == "--test-fs")
     {
         return RunFileSystemTests();
+    }
+
+    if (argc > 2 && std::string(argv[1]) == "--font-sheet")
+    {
+        extern int SaveDesktopFontSheet(const std::string&);
+        return SaveDesktopFontSheet(argv[2]);
+    }
+
+    if (argc > 1 && std::string(argv[1]) == "--test-desktop-app")
+    {
+        extern int RunDesktopAppTests(const std::string&);
+        return RunDesktopAppTests(argc > 2 ? argv[2] : "");
     }
 
     if (argc > 1 && std::string(argv[1]) == "--test-shell")
@@ -437,7 +484,21 @@ int main(int argc, char* argv[])
 
     if (argc > 1 && std::string(argv[1]) == "--test-pc")
     {
+        std::setvbuf(stdout, nullptr, _IONBF, 0);
+        SetUnhandledExceptionFilter(PcTestCrashTrace);
         return RunPcTests();
+    }
+
+    if (argc > 1 && std::string(argv[1]) == "--test-hv-mmio")
+    {
+        std::setvbuf(stdout, nullptr, _IONBF, 0);
+        SetUnhandledExceptionFilter(PcTestCrashTrace);
+        return RunHyperMmioTests();
+    }
+
+    if (argc > 1 && std::string(argv[1]) == "--bench-ddi-cache")
+    {
+        return RunDdiCacheBenchmark();
     }
 
     // интернет через NAT, как у гостя: ping, DNS 10.0.2.3, HTTP
@@ -563,7 +624,7 @@ int main(int argc, char* argv[])
     // --test-jit-random [N]: JIT против интерпретатора на случайном 32-битном коде
     if (argc > 1 && std::string(argv[1]) == "--test-jit-random")
     {
-        { int n = argc > 2 ? std::atoi(argv[2]) : 3000; int f = PcJitRandomTest(n, true); f += PcJit64RandomTest(n, true); return f == 0 ? 0 : 1; }
+        { int n = argc > 2 ? std::atoi(argv[2]) : 3000; int f = PcJitRandomTest(n, true); f += PcJit64RandomTest(n, true); f += PcJit16RandomTest(n, true); f += PcJitCompatRandomTest(n, true); return f == 0 ? 0 : 1; }
     }
 
     if (argc > 1 && std::string(argv[1]) == "--bench-pc")

@@ -27,7 +27,7 @@ public:
 
     void Reset();
 
-    bool Handles(uint16_t port) const { return port >= 0xCF8 && port <= 0xCFF; }
+    bool Handles(uint16_t port) const { return enabled && port >= 0xCF8 && port <= 0xCFF; }
 
     uint32_t Read(uint16_t port, int bytes);
 
@@ -43,6 +43,7 @@ public:
 
     int FindClass(uint32_t classCode, int index) const;
 
+    bool enabled = true;
     uint32_t address = 0;
 
     // какие устройства есть (задаёт машина до Reset)
@@ -56,6 +57,9 @@ public:
 
     // virtio-gpu (1AF4:1050), слот 8
     bool virtioGpu = false;
+
+    // своя видеокарта Dimobox GPU (D1B0:0001) в слоте 2 вместо Bochs VGA
+    bool dimoboxGpu = false;
     bool vmsvga = false;
     bool vmsvgaIrq = false;
     bool vmsvgaVbox = false;
@@ -70,6 +74,9 @@ public:
     // Intel HD Audio ICH6 в слоте 5
     bool hda = false;
     bool ac97 = false;
+
+    // USB 2.0 EHCI в слоте 10
+    bool usb = false;
     uint32_t vramBytes = 16 * 1024 * 1024;
 
     // базы из регистров BAR (после настройки ОС)

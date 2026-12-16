@@ -1,0 +1,9 @@
+version,phase,start_sec,end_sec,samples,mean_mips,mean_cpu_pct,cs0033,max_same_ip_cs0033
+prior,pre-game,110,135,26,805.1,94.4,12,1
+prior,benchmark,194,289,96,304.9,95.6,4,1
+game,pre-game,110,135,26,880.7,97.8,5,1
+game,benchmark,188,284,97,320.1,95.3,2,1
+fixed,pre-game,110,135,26,1986.9,98.5,23,17
+fixed,benchmark,195,290,96,1285.5,97.5,48,40
+repeat,pre-game,110,135,26,870.7,97.8,6,1
+repeat,benchmark,194,290,97,282.7,89.2,4,1

@@ -1,12 +1,39 @@
 #pragma once
 
+#include <array>
+#include <chrono>
 #include <cstdint>
 #include <unordered_map>
 #include <vector>
 #include <memory>
+#include <mutex>
 #include "PcSm3.h"
 
-class PcVmsvga;
+
+// кто владеет 3D: VMware SVGA II (PcVmsvga) или своя карта Dimobox GPU (PcDimoboxGpu). Даёт доступ к памяти гостя
+// по «GMR» (номер области + смещение) и кадр для вывода (PRESENT)
+class PcSvga3dHost
+{
+
+public:
+
+    virtual ~PcSvga3dHost() = default;
+
+    virtual bool Svga3dRead(uint32_t gmr, uint32_t offset, void* out, uint32_t length) = 0;
+    virtual bool Svga3dWrite(uint32_t gmr, uint32_t offset, const void* in, uint32_t length) = 0;
+
+    // кадр XRGB32 для PRESENT
+    struct Screen
+    {
+        uint8_t* base = nullptr;
+        size_t pitch = 0;               // байт на строку
+        uint32_t width = 0, height = 0;
+    };
+
+    // false — показать сейчас некуда. Вызов идёт под блокировкой Svga3dScreenLock
+    virtual bool Svga3dScreen(Screen& out) = 0;
+    virtual std::recursive_mutex& Svga3dScreenLock() = 0;
+};
 
 
 // SVGA3D (VGPU9) — исполнитель 3D-команд VMware SVGA II на хосте. Команды и структуры — по svga3d_cmd.h
@@ -17,7 +44,7 @@ class PcSvga3d
 
 public:
 
-    explicit PcSvga3d(PcVmsvga& device) : dev(device) {}
+    explicit PcSvga3d(PcSvga3dHost& device) : dev(device) {}
 
     void Reset();
 
@@ -27,17 +54,43 @@ public:
     // счётчики для отладки
     uint64_t draws = 0, clears = 0, dmas = 0, presents = 0, trisOut = 0, pixelsOut = 0;
     uint64_t nsCommand = 0, nsDraw = 0, nsSync = 0, nsDma = 0, compiled = 0, syncs = 0;
+    uint64_t defines = 0, destroys = 0, contextsMade = 0, shadersMade = 0;
+
+    // Включается стендом до запуска ВМ. Читается после остановки CPU.
+    bool measureFrames = false;
+    std::array<uint64_t, 1001> frameMs{};
+    uint64_t framesOverBudget = 0;
+    uint64_t frameIntervals = 0;
+
+    // сейчас: поверхностей, байт их копий в памяти, контекстов (для поиска утечек)
+    size_t SurfaceCount() const { return surfaces.size(); }
+    uint64_t SurfaceBytes() const;
+    size_t ContextCount() const { return contexts.size(); }
+
+    // какие поверхности создаются чаще всего: «формат WxH флаги мипы — сколько раз» (до 3 видов)
+    std::string DefineTop() const;
 
 private:
 
-    PcVmsvga& dev;
+    PcSvga3dHost& dev;
+    std::chrono::steady_clock::time_point firstPresent{}, lastPresent{};
+    void RecordPresent();
 
     struct Mip
     {
         uint32_t width = 0, height = 0, depth = 0;
         uint32_t pitch = 0;             // байт на строку (для сжатых форматов — на строку блоков)
-        std::vector<uint8_t> data;
+        std::vector<uint8_t> data;      // выделяется при первом обращении (Alloc): игры создают тысячи текстур заранее
+        size_t bytes = 0;               // нужный размер data
         bool glNewer = false;           // эта грань и уровень новее на видеокарте хоста
+
+        void Alloc()
+        {
+            if (data.size() != bytes)
+            {
+                data.assign(bytes, 0);
+            }
+        }
     };
 
     struct Surface
@@ -88,6 +141,14 @@ private:
 
     std::unordered_map<uint32_t, Surface> surfaces;
     std::unordered_map<uint32_t, Context> contexts;
+
+    struct DefineKind
+    {
+        uint32_t format = 0, flags = 0, width = 0, height = 0, mips = 0;
+        uint64_t count = 0;
+    };
+
+    std::vector<DefineKind> defineKinds;    // до 64 видов
 
     Mip* Image(uint32_t sid, uint32_t face, uint32_t mip);
 

@@ -127,11 +127,14 @@
   <ItemGroup>
     <ClCompile Include="DimoboxManager.cpp" />
     <ClCompile Include="..\DimoboxCore\VmConfig.cpp" />
+    <ClCompile Include="..\DimoboxCore\PcNetworkConfig.cpp" />
+    <ClCompile Include="..\DimoboxCore\PcTap.cpp" />
     <ClCompile Include="..\DimoboxCore\DiskImage.cpp" />
     <ClCompile Include="..\DimoboxCore\Lang.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\DimoboxCore\VmConfig.h" />
+    <ClInclude Include="LegacyStorage.inl" />
     <ClInclude Include="..\DimoboxCore\DiskImage.h" />
   </ItemGroup>
   <ItemGroup>

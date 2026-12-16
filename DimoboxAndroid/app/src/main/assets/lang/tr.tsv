@@ -1,0 +1,292 @@
+{0} CPUs	{0} CPU
++ Key	+ Tuş
++ New set	+ Yeni set
++ Stick	+ Çubuk
+3dfx Voodoo (3D for games)	3dfx Voodoo (oyunlar için 3D)
+64-bit processor (x86-64)	64 bit işlemci (x86-64)
+A folder of the phone appears in the VM as disk D:; changes are copied back while it runs	Telefondaki bir klasör VM'de D: diski olarak görünür; değişiklikler çalışırken geri kopyalanır
+About	Hakkında
+Allow	İzin ver
+Any picture from the phone: shown on the VM card	Telefondan herhangi bir resim: VM kartında gösterilir
+App folder (no permission needed)	Uygulama klasörü (izin gerekmez)
+Arrows	Oklar
+Attach Guest Additions CD	Konuk Eklentileri CD'sini tak
+Aurora	Kutup ışığı
+Auto	Otomatik
+BIOS and firmware	BIOS ve bellenim
+Boot logo	Açılış logosu
+Boot order	Önyükleme sırası
+Built-in PC keyboard by default	Varsayılan olarak yerleşik PC klavyesi
+Button	Düğme
+By date used	Kullanım tarihine göre
+By memory	Belleğe göre
+By name	Ada göre
+By size on disk	Diskteki boyuta göre
+By system	Sisteme göre
+CPU (compatibility)	İşlemci (uyumluluk)
+Cards	Kartlar
+Change keys…	Tuşları değiştir…
+Choose another folder…	Başka klasör seç…
+Choose picture…	Resim seç…
+Choose…	Seç…
+Circle	Daire
+Cirrus Logic GD5446 (Windows 95/98/ME/2000/XP)	Cirrus Logic GD5446 (Windows 95/98/ME/2000/XP)
+Clone	Klonla
+Color	Renk
+Compact list	Kompakt liste
+Controller and boot	Denetleyici ve önyükleme
+Controls	Kontroller
+Controls (this phone)	Kontroller (bu telefon)
+Controls and screen	Kontroller ve ekran
+Could not create the disk in 	Disk oluşturulamadı: 
+Create	Oluştur
+Create hard disk: {0} GB	Sabit disk oluştur: {0} GB
+Custom	Özel
+Custom height	Özel yükseklik
+Custom width	Özel genişlik
+DDI (fast, grows as needed)	DDI (hızlı, gerektikçe büyür)
+Delete	Sil
+Delete current set	Geçerli seti sil
+Delete set 	Seti sil: 
+Dimobox Core desktop resolution	Dimobox Core masaüstü çözünürlüğü
+Disc inserted: run DimoboxTools.exe from the CD drive in Windows.\n\nShared folder: 	Disk takıldı: Windows'ta CD sürücüsünden DimoboxTools.exe'yi çalıştırın.\n\nPaylaşılan klasör: 
+Disk controller	Disk denetleyicisi
+Disk image format	Disk görüntüsü biçimi
+Disks	Diskler
+Disks and media	Diskler ve ortamlar
+Display	Ekran
+Done	Tamam
+Drag buttons to move them, tap to select	Taşımak için düğmeleri sürükleyin, seçmek için dokunun
+Enable I/O APIC	I/O APIC'i etkinleştir
+Enable PAE/NX	PAE/NX'i etkinleştir
+Execution cap (phone CPU load)	Çalışma sınırı (telefon CPU yükü)
+Existing hard disk image (.img .vhd .ddi .vmdk .vdi .qcow2 .qed .hdd)	Mevcut sabit disk görüntüsü (.img .vhd .ddi .vmdk .vdi .qcow2 .qed .hdd)
+Export current set…	Geçerli seti dışa aktar…
+Export to file…	Dosyaya aktar…
+Fewer device updates, emulation pinned to the fastest CPU cores. Timers stay correct.	Daha az aygıt güncellemesi, emülasyon en hızlı çekirdeklere sabitlenir. Zamanlayıcılar doğru kalır.
+Fill	Doldur
+Fill (crop edges)	Doldur (kenarları kırp)
+Finishing saving…	Kaydetme bitiriliyor…
+Firmware	Bellenim
+Fit	Sığdır
+Fit, keep proportions	Sığdır, oranları koru
+Floppy A: (.img)	Disket A: (.img)
+Folder (disk D:)	Klasör (D: diski)
+Folder for virtual machines and hard disks	Sanal makineler ve sabit diskler için klasör
+For 32-bit systems; 64-bit always has it	32 bit sistemler için; 64 bitte her zaman var
+GB	GB
+Gamepad = arrows, Enter, Esc, Space	Oyun kumandası = oklar, Enter, Esc, Boşluk
+General	Genel
+General settings	Genel ayarlar
+Grid	Izgara
+Guest Additions	Konuk Eklentileri
+Guest Additions + shared folder	Konuk Eklentileri + paylaşılan klasör
+Guest Additions CD is not in this build	Bu sürümde Konuk Eklentileri CD'si yok
+Hard disk created: 	Sabit disk oluşturuldu: 
+Hard disk in the VM folder: 	VM klasöründeki sabit disk: 
+Hide / show buttons	Düğmeleri gizle / göster
+Icon (picture)…	Simge (resim)…
+Images are read from phone storage directly	Görüntüler doğrudan telefon belleğinden okunur
+Import from file…	Dosyadan içe aktar…
+Imported	İçe aktarıldı
+Imported: 	İçe aktarıldı: 
+Integer	Tam sayı
+Integer scale (sharp pixels)	Tam sayı ölçek (keskin pikseller)
+Internet through the phone (NAT)	Telefon üzerinden internet (NAT)
+Invisible (works, shown only in the editor)	Görünmez (çalışır, yalnızca düzenleyicide görünür)
+JIT compiler	JIT derleyici
+Keys (several = combination)	Tuşlar (birden çok = kombinasyon)
+Label	Etiket
+Landscape	Yatay
+Left mouse	Sol fare
+Like this phone (with DPI scale)	Bu telefon gibi (DPI ölçeğiyle)
+Limit (50%)	Sınırla (%50)
+Limit the emulator speed to save battery? It can be turned off in the menu.	Pil tasarrufu için emülatör hızı sınırlansın mı? Menüden kapatılabilir.
+Logo pause: {0} s	Logo bekleme: {0} sn
+Low battery	Pil zayıf
+MB	MB
+Machines already created stay in the old folder.	Önceden oluşturulan makineler eski klasörde kalır.
+Memory (RAM)	Bellek (RAM)
+Memory: 	Bellek: 
+Middle mouse	Orta fare
+Mint paper	Nane kağıt
+Mouse speed: {0}%	Fare hızı: %{0}
+My set	Setim
+Name	Ad
+Needed by Windows 8/10/11	Windows 8/10/11 için gerekli
+Network	Ağ
+Network (internet)	Ağ (internet)
+Network adapter	Ağ bağdaştırıcısı
+New VM	Yeni VM
+New hard disk: keep current	Yeni sabit disk: mevcudu koru
+New hard disk: none	Yeni sabit disk: yok
+No	Hayır
+No saved state yet	Henüz kaydedilmiş durum yok
+None	Yok
+Not a controls file	Kontrol dosyası değil
+Not a controls file: 	Kontrol dosyası değil: 
+Not a picture	Resim değil
+Off for DOS and Windows 98	DOS ve Windows 98 için kapalı
+Off: only the old 8259 interrupt controller	Kapalı: yalnızca eski 8259 kesme denetleyicisi
+Off: the machine keeps working in the background (downloads, installation), but uses battery.	Kapalı: makine arka planda çalışmaya devam eder (indirme, kurulum) ama pil harcar.
+On ARM64 the fast interpreter works (ARM64 JIT is the next step)	ARM64'te hızlı yorumlayıcı çalışır (ARM64 JIT sonraki adım)
+On-screen button sets	Ekran düğmesi setleri
+On-screen buttons	Ekran düğmeleri
+On-screen buttons for new machines	Yeni makineler için ekran düğmeleri
+Opacity	Opaklık
+OpenGL ES (sharp, no flicker)	OpenGL ES (keskin, titremesiz)
+Orientation	Yön
+PC emulator: x86 / x86-64 processor, BIOS, VGA/VESA, IDE/AHCI, Sound Blaster 16, AC'97, Intel HD Audio, network with NAT.\n\nRuns DOS, Windows 95-11, Linux and its own Dimobox Core shell.\n\nEngine: {0}	PC emülatörü: x86 / x86-64 işlemci, BIOS, VGA/VESA, IDE/AHCI, Sound Blaster 16, AC'97, Intel HD Audio, NAT'lı ağ.\n\nDOS, Windows 95–11, Linux ve kendi Dimobox Core kabuğunu çalıştırır.\n\nMotor: {0}
+PC speaker	PC hoparlörü
+Pause the machine and save its state (fast start even if Android closes the app)	Makineyi duraklat ve durumunu kaydet (Android uygulamayı kapatsa bile hızlı başlangıç)
+Phone storage	Telefon belleği
+Phone storage: 	Telefon belleği: 
+Please wait…	Lütfen bekleyin…
+Portrait	Dikey
+Power button sent. Press again to force power off	Güç düğmesi gönderildi. Zorla kapatmak için tekrar basın
+Power off	Kapat
+Power saving: off	Güç tasarrufu: kapalı
+Power saving: on	Güç tasarrufu: açık
+Press sound…	Basma sesi…
+Private app storage	Uygulamaya özel depolama
+Processor	İşlemci
+Processors (guest cores)	İşlemciler (konuk çekirdekleri)
+Properties…	Özellikler…
+Rectangle	Dikdörtgen
+Remove	Kaldır
+Remove icon and sound	Simgeyi ve sesi kaldır
+Resuming…	Sürdürülüyor…
+Reverse order	Ters sıra
+Right mouse	Sağ fare
+Rounded	Yuvarlatılmış
+Running machine	Çalışan makine
+SD card	SD kart
+Save	Kaydet
+Save and exit	Kaydet ve çık
+Save the machine state for a fast start next time?	Bir dahaki sefere hızlı başlamak için makine durumu kaydedilsin mi?
+Saved	Kaydedildi
+Saving…	Kaydediliyor…
+Scaling filter	Ölçekleme filtresi
+Screen output	Ekran çıkışı
+Screen scaling	Ekran ölçekleme
+Second network card	İkinci ağ kartı
+Set name	Set adı
+Shape	Şekil
+Shared folder	Paylaşılan klasör
+Sharp pixels	Keskin pikseller
+Show key bar at start	Başlangıçta tuş çubuğunu göster
+Show speed (MIPS) and resolution	Hızı (MIPS) ve çözünürlüğü göster
+Smooth	Yumuşak
+Sound	Ses
+Standard VGA / VESA (Windows 7+, Linux, DOS)	Standart VGA / VESA (Windows 7+, Linux, DOS)
+Stretch	Uzat
+Stretch to full screen	Tam ekrana uzat
+Sunset	Gün batımı
+System template (fills memory, disk and devices)	Sistem şablonu (bellek, disk ve aygıtları doldurur)
+Tap a button first	Önce bir düğmeye dokunun
+Terminal	Terminal
+Text mode	Metin modu
+The disk takes space only as data is written (DDI, VHD).	Disk yalnızca veri yazıldıkça yer kaplar (DDI, VHD).
+The virtual machine is running	Sanal makine çalışıyor
+Toggle (first press holds, second releases)	Geçiş (ilk basış tutar, ikincisi bırakır)
+Touch input	Dokunmatik giriş
+Touchpad (relative)	Dokunmatik yüzey (göreli)
+Touchpad, tap to click off	Dokunmatik yüzey, dokunarak tıklama kapalı
+Translates 32-bit guest code to native ARM64/x86-64 code: up to 6x faster	32 bit konuk kodunu yerel ARM64/x86-64 koduna çevirir: 6 kata kadar hızlı
+Turn the machine off to change its settings (floppy and CD can be changed in the machine window).	Ayarları değiştirmek için makineyi kapatın (disket ve CD makine penceresinde değiştirilebilir).
+VM clock offset, hours	VM saat farkı, saat
+VM icon	VM simgesi
+VMware SVGA 3D (Windows 7/8/10: DimoboxTools from the Guest Additions CD)	VMware SVGA 3D (Windows 7/8/10: Konuk Eklentileri CD'sindeki DimoboxTools)
+VMware SVGA II (Windows 95/98: driver on Guest Additions CD; Linux)	VMware SVGA II (Windows 95/98: sürücü Konuk Eklentileri CD'sinde; Linux)
+Vibrate on button press	Düğmeye basınca titret
+Video	Video
+Video card	Ekran kartı
+Video memory: {0} MB	Video belleği: {0} MB
+Virtual machines	Sanal makineler
+Volume keys = mouse buttons	Ses tuşları = fare düğmeleri
+WASD games	WASD oyunları
+When the app is minimized	Uygulama küçültüldüğünde
+Windows 95/98: Glide and Direct3D games; needs 3dfx drivers	Windows 95/98: Glide ve Direct3D oyunları; 3dfx sürücüleri gerekir
+Windows 9x logo fix	Windows 9x logo düzeltmesi
+\n\nWith the additions installed it appears as a new disk within seconds, otherwise after a restart of Windows.	\n\nEklentiler kuruluysa saniyeler içinde yeni disk olarak görünür, değilse Windows yeniden başlatıldıktan sonra.
+interpreter	yorumlayıcı
+new {0} GB	yeni {0} GB
+no buttons	düğme yok
+no hard disk	sabit disk yok
+none	yok
+off	kapalı
+virtio-gpu (Linux: any resolution; 3D later)	virtio-gpu (Linux: her çözünürlük; 3D sonra)
+Machines: 	Makineler: 
+⚡ Extreme speed	⚡ Aşırı hız
+Scale (DPI) for «like this phone»: {0}%	“Bu telefon gibi” için ölçek (DPI): %{0}
+To use a shared folder in phone storage, allow Dimobox «Access to all files».	Telefon belleğinde paylaşılan klasör kullanmak için Dimobox'a “Tüm dosyalara erişim” izni verin.
+Dimobox GPU (own video card, early: 2D; driver later)	Dimobox GPU (kendi ekran kartı, erken: 2D; sürücü daha sonra)
+OS store	Sistem mağazası
+OS store: ready machines	Sistem mağazası: hazır makineler
+Download and create	İndir ve oluştur
+Loading the catalog...	Katalog yükleniyor...
+The machine is ready: 	Makine hazır: 
+Downloading	İndiriliyor
+Unpacking (this can take a few minutes)	Açılıyor (birkaç dakika sürebilir)
+Connecting...	Bağlanıyor...
+Download: 	İndirme: 
+Author: 	Yazar: 
+Cancelled	İptal edildi
+GPU driver (Turnip)	GPU sürücüsü (Turnip)
+GPU driver (Vulkan)	GPU sürücüsü (Vulkan)
+System driver (Adreno / Mali)	Sistem sürücüsü (Adreno / Mali)
+Check	Denetle
+Import…	İçe aktar…
+Delete	Sil
+Checking Vulkan…	Vulkan denetleniyor…
+Driver added: 	Sürücü eklendi: 
+LMB	Sol tık
+RMB	Sağ tık
+MMB	Orta tık
+USB devices	USB aygıtları
+USB device connected while a VM runs	Sanal makine çalışırken USB aygıtı takıldığında
+Keep in Android	Android'de bırak
+To the VM	Sanal makineye
+If you don't answer the question in time:	Soruya zamanında yanıt verilmezse:
+no timer	zamanlayıcı yok
+{0} s	{0} sn
+not available (Android 10+ ARM64 needed)	kullanılamaz (Android 10+ ARM64 gerekli)
+another driver is active until the app restarts	uygulama yeniden başlatılana kadar başka bir sürücü etkin
+Not a GPU driver: meta.json with libraryName is missing	GPU sürücüsü değil: libraryName içeren meta.json yok
+\nThe driver is remembered. 3D in machines (SVGA3D, virgl) goes through Zink on this driver. After changing the driver, restart the app.	\nSürücü hatırlandı. Makinelerdeki 3D (SVGA3D, virgl) bu sürücüyle Zink üzerinden çalışır. Sürücüyü değiştirdikten sonra uygulamayı yeniden başlatın.
+System driver	Sistem sürücüsü
+Server answered 	Sunucu yanıtı 
+The catalog is empty.	Katalog boş.
+Not enough free space: need 	Yeterli boş alan yok: gereken 
+, free 	, boş 
+The download is damaged (SHA-256 does not match). Try again.	İndirme bozuk (SHA-256 eşleşmiyor). Tekrar deneyin.
+Catalog address…	Katalog adresi…
+Catalog address	Katalog adresi
+Link to catalog.json. Empty — the main Dimobox catalog.	catalog.json bağlantısı. Boş — ana Dimobox kataloğu.
+Needs on the phone: 	Telefonda kaplar: 
+Unplugged: 	Çıkarıldı: 
+No access to the device: 	Aygıta erişim yok: 
+USB device	USB aygıtı
+Virtual machine	Sanal makine
+ stays in Android: USB is off in this VM's settings (VM settings → USB)	 Android'de kalıyor: bu makinenin ayarlarında USB kapalı (Makine ayarları → USB)
+Connected: 	Takıldı: 
+Where should it work?	Nerede çalışsın?
+In {0} s: 	{0} sn sonra: 
+USB is off in this VM's settings	Bu makinenin ayarlarında USB kapalı
+Cannot open 	Açılamadı: 
+No free USB ports in the VM (4 max)	Makinede boş USB portu yok (en fazla 4)
+ → virtual machine	 → sanal makine
+ → Android	 → Android
+No USB devices. Connect one through an OTG adapter.	USB aygıtı yok. OTG adaptörüyle bağlayın.
+USB is off in this VM's settings (VM settings → USB). Turn it on and restart the VM.	Bu makinenin ayarlarında USB kapalı (Makine ayarları → USB). Açın ve makineyi yeniden başlatın.
+in the VM — tap to return to Android	makinede — Android'e geri vermek için dokunun
+in Android — tap to connect to the VM	Android'de — makineye bağlamak için dokunun
+Phone USB devices (through OTG) can be passed into the VM: Wi-Fi adapters, phones in fastboot and others	Telefonun USB aygıtları (OTG ile) makineye aktarılabilir: Wi-Fi adaptörleri, fastboot modundaki telefonlar ve diğerleri
+USB 2.0 controller (EHCI)	USB 2.0 denetleyicisi (EHCI)
+ keeps reconnecting — left in Android. To connect it again: VM menu → USB devices	 sürekli yeniden bağlanıyor — Android'de bırakıldı. Tekrar bağlamak için: VM menüsü → USB aygıtları
+Touch screen and tilt sensor	Dokunmatik ekran ve eğim sensörü
+Like a tablet: multitouch in Windows 7+ and Linux, tilt sensor in Windows 8+ and Linux; also in the VM menu while it runs	Tablet gibi: Windows 7+ ve Linux'ta çoklu dokunma, Windows 8+ ve Linux'ta eğim sensörü; çalışan VM menüsünden de açılır
+touch	dokunmatik
+No free USB port in the VM (4 max): return a device to Android	VM'de boş USB bağlantı noktası yok (en çok 4): bir aygıtı Android'e geri verin
+Touch screen on: touch the VM screen with your fingers (Windows 7+, Linux; XP — as a mouse)	Dokunmatik ekran açık: VM ekranına parmaklarınızla dokunun (Windows 7+, Linux; XP — fare gibi)
+Touch screen off: touchpad again	Dokunmatik ekran kapalı: yeniden dokunmatik yüzey

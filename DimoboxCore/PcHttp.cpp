@@ -1,6 +1,7 @@
 ﻿#include "PcHttp.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstring>
 #include <vector>
@@ -23,7 +24,7 @@ namespace
 {
     const size_t MaxBody = 4 * 1024 * 1024;
 
-    PcHttpHook gHook = nullptr;
+    std::atomic<PcHttpHook> gHook{ nullptr };
 
 #ifdef _WIN32
     std::wstring Wide(const std::string& s)
@@ -57,7 +58,7 @@ namespace
 
 void PcHttpSetHook(PcHttpHook hook)
 {
-    gHook = hook;
+    gHook.store(hook);
 }
 
 
@@ -90,13 +91,16 @@ PcHttpResult PcHttpGet(const std::string& source)
 {
     PcHttpResult r;
 
-    if (gHook)
+    // Обработчик может смениться, пока браузер загружает страницу в другом потоке.
+    PcHttpHook hook = gHook.load();
+
+    if (hook)
     {
         std::string url = source.find("://") == std::string::npos ? "http://" + source : source;
 
         r.url = url;
 
-        if (gHook(url, r))
+        if (hook(url, r))
         {
             return r;
         }

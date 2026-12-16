@@ -1,0 +1,2 @@
+Version: 4.2025.0.119 (INF, 08/03/2025); binaries: SoftGPU 0.8.2025.53 driver\mmx-w95 (2025-07-29)
+build by: JHRobotics <emulator@emulace.cz>

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Dimobox</string>
+    <string name="app_name">Dimobox Virtual PC</string>
     <string name="subtitle">Віртуальні машини</string>
     <string name="new_vm">Нова ВМ</string>
     <string name="empty_title">Поки немає віртуальних машин</string>
@@ -72,6 +72,7 @@
     <string name="channels_text">Хочете стежити за розвитком емулятора? Підпишіться на офіційні канали розробника</string>
     <string name="channel_telegram">Telegram</string>
     <string name="channel_youtube">YouTube</string>
+    <string name="channel_boosty">Підтримати автора на Boosty</string>
     <string name="menu_options">Параметри</string>
     <string name="menu_screenshot">Знімок екрана</string>
     <string name="menu_console">Консоль</string>

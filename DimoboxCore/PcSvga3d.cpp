@@ -7,6 +7,9 @@
 #include <cstring>
 #include <cstdio>
 #include "PcBios.h"
+#if defined(DIMOBOX_ANDROID)
+#include "AndroidPresentMeter.h"
+#endif
 
 
 namespace
@@ -29,6 +32,34 @@ namespace
 
     // подсказки буферов вершин и индексов: «точка» = байт
     const uint32_t HintIndexBuffer = 1u << 3, HintVertexBuffer = 1u << 4;
+
+    uint32_t LoadColor(const uint8_t* src, uint32_t fmt)
+    {
+        if (fmt <= FmtA8R8G8B8)
+        {
+            uint32_t c;
+            std::memcpy(&c, src, 4);
+            return fmt == FmtX8R8G8B8 ? c | 0xFF000000u : c;
+        }
+        uint16_t p;
+        std::memcpy(&p, src, 2);
+        if (fmt == FmtA4R4G4B4)
+            return ((p & 0xF000u) << 12 | (p & 0xF00u) << 8 | (p & 0xF0u) << 4 | (p & 15u)) * 17u;
+        const uint32_t green = fmt == FmtR5G6B5 ? ((p >> 5) & 63) * 255 / 63 : ((p >> 5) & 31) * 255 / 31;
+        const uint32_t red = ((p >> (fmt == FmtR5G6B5 ? 11 : 10)) & 31) * 255 / 31;
+        return (fmt == FmtA1R5G5B5 && !(p & 0x8000) ? 0u : 0xFF000000u) |
+            (red << 16) | (green << 8) | ((p & 31) * 255 / 31);
+    }
+
+    uint16_t Pack16(uint32_t c, uint32_t fmt)
+    {
+        if (fmt == FmtR5G6B5)
+            return uint16_t(((c >> 8) & 0xF800) | ((c >> 5) & 0x7E0) | ((c >> 3) & 31));
+        if (fmt == FmtA4R4G4B4)
+            return uint16_t(((c >> 16) & 0xF000) | ((c >> 12) & 0xF00) | ((c >> 8) & 0xF0) | ((c >> 4) & 15));
+        return uint16_t((fmt == FmtX1R5G5B5 ? 0x8000 : ((c >> 16) & 0x8000)) |
+            ((c >> 9) & 0x7C00) | ((c >> 6) & 0x3E0) | ((c >> 3) & 31));
+    }
 }
 
 
@@ -47,6 +78,9 @@ void PcSvga3d::Reset()
     surfaces.clear();
     contexts.clear();
     draws = clears = dmas = presents = 0;
+    firstPresent = lastPresent = {};
+    frameMs.fill(0);
+    framesOverBudget = frameIntervals = 0;
 }
 
 
@@ -108,7 +142,49 @@ PcSvga3d::Mip* PcSvga3d::Image(uint32_t sid, uint32_t face, uint32_t mip)
 
     size_t index = (size_t)face * it->second.mips + mip;
 
-    return index < it->second.images.size() ? &it->second.images[index] : nullptr;
+    if (index >= it->second.images.size())
+    {
+        return nullptr;
+    }
+
+    Mip* m = &it->second.images[index];
+    m->Alloc();
+    return m;
+}
+
+
+uint64_t PcSvga3d::SurfaceBytes() const
+{
+    uint64_t total = 0;
+
+    for (const auto& kv : surfaces)
+    {
+        for (const Mip& m : kv.second.images)
+        {
+            total += m.data.capacity();
+        }
+    }
+
+    return total;
+}
+
+
+std::string PcSvga3d::DefineTop() const
+{
+    std::vector<DefineKind> top = defineKinds;
+    std::sort(top.begin(), top.end(), [](const DefineKind& a, const DefineKind& b) { return a.count > b.count; });
+
+    std::string out;
+    char text[96];
+
+    for (size_t i = 0; i < top.size() && i < 3; i++)
+    {
+        std::snprintf(text, sizeof(text), "%s fmt %u %ux%u flags %X mips %u x%llu", i ? ";" : "", top[i].format, top[i].width,
+            top[i].height, top[i].flags, top[i].mips, (unsigned long long)top[i].count);
+        out += text;
+    }
+
+    return out;
 }
 
 
@@ -120,10 +196,13 @@ void PcSvga3d::DefineSurface(const uint32_t* b, uint32_t size)
         return;
     }
 
+    defines++;
+
     Surface s;
     s.flags = b[1];
     s.format = b[2];
     s.mips = std::max<uint32_t>(b[3], 1);
+    if (s.mips > 32) return;
 
     uint32_t faces = 0;
 
@@ -135,6 +214,7 @@ void PcSvga3d::DefineSurface(const uint32_t* b, uint32_t size)
     faces = std::max<uint32_t>(faces, 1);
 
     uint32_t sizes = (size - 36) / 12;
+    if (sizes < faces * s.mips) return;
     uint32_t bpp = BytesPerPixel(s.format, s.flags);
     bool block = Compressed(s.format);
 
@@ -147,17 +227,40 @@ void PcSvga3d::DefineSurface(const uint32_t* b, uint32_t size)
         m.height = std::max<uint32_t>(b[10 + i * 3], 1);
         m.depth = std::max<uint32_t>(b[11 + i * 3], 1);
 
-        uint32_t w = block ? (m.width + 3) / 4 : m.width, h = block ? (m.height + 3) / 4 : m.height;
-        uint64_t bytes = (uint64_t)w * bpp * h * m.depth;
-
-        // защита от огромных запросов гостя
-        if (bytes > 256ull * 1024 * 1024)
-        {
-            return;
-        }
+        uint32_t w = block ? 1 + (m.width - 1) / 4 : m.width, h = block ? 1 + (m.height - 1) / 4 : m.height;
+        const uint64_t limit = 256ull * 1024 * 1024;
+        if (w > limit / bpp / h / m.depth) return;
+        const uint64_t bytes = (uint64_t)w * bpp * h * m.depth;
 
         m.pitch = w * bpp;
-        m.data.assign((size_t)bytes, 0);
+        m.bytes = (size_t)bytes;
+
+        // буферы вершин и индексов читаются напрямую (images[0].data) — сразу; текстуры и цели — при первом обращении
+        if (s.flags & (HintIndexBuffer | HintVertexBuffer))
+        {
+            m.Alloc();
+        }
+    }
+
+    // статистика видов поверхностей (поиск циклов создания в госте)
+    {
+        uint32_t w0 = s.images.empty() ? 0 : s.images[0].width, h0 = s.images.empty() ? 0 : s.images[0].height;
+        bool found = false;
+
+        for (DefineKind& k : defineKinds)
+        {
+            if (k.format == s.format && k.flags == s.flags && k.width == w0 && k.height == h0 && k.mips == s.mips)
+            {
+                k.count++;
+                found = true;
+                break;
+            }
+        }
+
+        if (!found && defineKinds.size() < 64)
+        {
+            defineKinds.push_back({ s.format, s.flags, w0, h0, s.mips, 1 });
+        }
     }
 
     auto old = surfaces.find(b[0]);
@@ -195,15 +298,9 @@ void PcSvga3d::SurfaceDma(const uint32_t* b, uint32_t size)
 
     auto it = surfaces.find(b[3]);
 
-    if (!m || it == surfaces.end())
+    if (!m || it == surfaces.end() || (transfer != 1 && transfer != 2))
     {
         return;
-    }
-
-    // текстура на видеокарте новее памяти: сначала прочитать (и для записи части поверхности)
-    if (gl)
-    {
-        GlSync(b[3]);
     }
 
     uint32_t bpp = BytesPerPixel(it->second.format, it->second.flags);
@@ -230,10 +327,40 @@ void PcSvga3d::SurfaceDma(const uint32_t* b, uint32_t size)
 
         w = std::min(w, mw - x);
         h = std::min(h, mh - y);
+        if (!w || !h) continue;
 
-        for (uint32_t row = 0; row < h; row++)
+        const uint64_t rowBytes = (uint64_t)w * bpp;
+        const uint64_t lo = (uint64_t)y * m->pitch + (uint64_t)x * bpp;
+        const uint64_t hi = lo + (uint64_t)(h - 1) * m->pitch + rowBytes;
+        if (hi > m->data.size()) continue;
+        const uint64_t column = (uint64_t)offset + (uint64_t)sx * bpp;
+        if (column > 0xFFFFFFFFull) continue;
+        const uint64_t first = column + (uint64_t)sy * gpitch;
+        if (first > 0xFFFFFFFFull) continue;
+
+        // Видеопамять в обеих картах проверяется целиком до memcpy. Упакованную
+        // текстуру передаём одним вызовом. Для неполного диапазона оставляем
+        // прежнюю обработку отдельных строк, включая выход на границу BAR.
+        const bool packed = gmr == 0xFFFFFFFEu && !x && rowBytes == m->pitch &&
+            rowBytes == gpitch && hi - lo <= 0xFFFFFFFFull - first;
+        const bool replace = packed && transfer == 1 && !lo && hi == m->data.size();
+        bool copied = false;
+        if (replace)
         {
-            uint64_t g = (uint64_t)offset + (uint64_t)(sy + row) * gpitch + (uint64_t)sx * bpp;
+            copied = dev.Svga3dRead(gmr, (uint32_t)first, m->data.data(), (uint32_t)hi);
+            if (copied) m->glNewer = false; // старое изображение полностью замещено
+        }
+        if (gl && m->glNewer) GlSync(b[3]);
+        if (packed && !replace && h > 1)
+        {
+            uint8_t* dst = m->data.data() + lo;
+            copied = transfer == 1 ? dev.Svga3dRead(gmr, (uint32_t)first, dst, (uint32_t)(hi - lo))
+                                   : dev.Svga3dWrite(gmr, (uint32_t)first, dst, (uint32_t)(hi - lo));
+        }
+
+        for (uint32_t row = 0; !copied && row < h; row++)
+        {
+            uint64_t g = first + (uint64_t)row * gpitch;
             uint8_t* hostRow = m->data.data() + (size_t)(y + row) * m->pitch + (size_t)x * bpp;
 
             if (g + (uint64_t)w * bpp > 0xFFFFFFFFull)
@@ -243,18 +370,17 @@ void PcSvga3d::SurfaceDma(const uint32_t* b, uint32_t size)
 
             if (transfer == 1)
             {
-                dev.GmrRead(gmr, (uint32_t)g, hostRow, w * bpp);
+                dev.Svga3dRead(gmr, (uint32_t)g, hostRow, w * bpp);
             }
             else
             {
-                dev.GmrWrite(gmr, (uint32_t)g, hostRow, w * bpp);
+                dev.Svga3dWrite(gmr, (uint32_t)g, hostRow, w * bpp);
             }
         }
 
         if (gl && transfer == 1)
         {
-            uint64_t lo = (uint64_t)y * m->pitch + (uint64_t)x * bpp;
-            GlMarkDirty(b[3], b[4], b[5], lo, lo + (uint64_t)(h ? h - 1 : 0) * m->pitch + (uint64_t)w * bpp);
+            GlMarkDirty(b[3], b[4], b[5], lo, hi);
         }
     }
 }
@@ -271,13 +397,18 @@ void PcSvga3d::SurfaceCopy(const uint32_t* b, uint32_t size)
     Mip* src = Image(b[0], b[1], b[2]);
     Mip* dst = Image(b[3], b[4], b[5]);
     auto it = surfaces.find(b[3]);
+    auto from = surfaces.find(b[0]);
 
-    if (!src || !dst || it == surfaces.end() || Compressed(it->second.format))
+    if (!src || !dst || it == surfaces.end() || from == surfaces.end())
     {
         return;
     }
 
     uint32_t bpp = BytesPerPixel(it->second.format, it->second.flags);
+    const bool block = Compressed(it->second.format);
+    if (bpp != BytesPerPixel(from->second.format, from->second.flags) ||
+        Compressed(from->second.format) != block ||
+        (block && from->second.format != it->second.format)) return;
 
     for (uint32_t i = 0; i < (size - 24) / 36; i++)
     {
@@ -291,24 +422,48 @@ void PcSvga3d::SurfaceCopy(const uint32_t* b, uint32_t size)
 
         w = std::min({ w, dst->width - x, src->width - sx });
         h = std::min({ h, dst->height - y, src->height - sy });
+        if (!w || !h) continue;
+
+        if (block)
+        {
+            // A partial block is valid only on the edge of a mip level.
+            if ((sx | sy | x | y) & 3u) continue;
+            if ((w & 3u) && x + w != dst->width) continue;
+            if ((h & 3u) && y + h != dst->height) continue;
+            sx /= 4; sy /= 4; x /= 4; y /= 4;
+            w = (w + 3) / 4; h = (h + 3) / 4;
+        }
+        const uint64_t bytes = uint64_t(w) * bpp;
+        const uint64_t in = uint64_t(sy) * src->pitch + uint64_t(sx) * bpp;
+        const uint64_t out = uint64_t(y) * dst->pitch + uint64_t(x) * bpp;
+        const uint64_t end = out + uint64_t(h - 1) * dst->pitch + bytes;
+        if (in + uint64_t(h - 1) * src->pitch + bytes > src->data.size() || end > dst->data.size()) continue;
+        if (src == dst && in == out) continue;
 
         // на видеокарте; не вышло — через память
         if (gl)
         {
-            if (GlBlit(b[0], b[1], b[2], b[3], b[4], b[5], (int)sx, (int)sy, (int)w, (int)h, (int)x, (int)y, (int)w, (int)h, false))
+            if (src != dst && !block && !((from->second.flags | it->second.flags) & (HintVertexBuffer | HintIndexBuffer)) &&
+                GlBlit(b[0], b[1], b[2], b[3], b[4], b[5], (int)sx, (int)sy, (int)w, (int)h, (int)x, (int)y, (int)w, (int)h, false))
             {
                 continue;
             }
 
-            GlSync(b[0]);
-            GlSync(b[3]);
-            GlMarkDirty(b[3], b[4], b[5], 0, ~0ull);
+            if (src->glNewer) GlSync(b[0]);
+            if (dst->glNewer) GlSync(b[3]);
+            GlMarkDirty(b[3], b[4], b[5], out, end);
         }
 
+        if (bytes == src->pitch && bytes == dst->pitch)
+        {
+            std::memmove(dst->data.data() + out, src->data.data() + in, (size_t)bytes * h);
+            continue;
+        }
+        const bool backwards = src == dst && y > sy && y < sy + h;
         for (uint32_t row = 0; row < h; row++)
         {
-            std::memmove(dst->data.data() + (size_t)(y + row) * dst->pitch + (size_t)x * bpp,
-                src->data.data() + (size_t)(sy + row) * src->pitch + (size_t)sx * bpp, (size_t)w * bpp);
+            const size_t r = backwards ? h - row - 1 : row;
+            std::memmove(dst->data.data() + out + r * dst->pitch, src->data.data() + in + r * src->pitch, (size_t)bytes);
         }
     }
 }
@@ -399,9 +554,9 @@ void PcSvga3d::Clear(const uint32_t* b, uint32_t size)
 
             uint32_t v = color;
 
-            if (it->second.format == FmtR5G6B5)
+            if (it->second.format >= FmtR5G6B5 && it->second.format <= FmtA4R4G4B4)
             {
-                v = ((color >> 8) & 0xF800) | ((color >> 5) & 0x07E0) | ((color >> 3) & 0x1F);
+                v = Pack16(color, it->second.format);
             }
 
             fill(ctx.targets[t], v, 0xFFFFFFFFu);
@@ -439,58 +594,56 @@ void PcSvga3d::Clear(const uint32_t* b, uint32_t size)
 
 void PcSvga3d::ToScreen(const Mip& src, int32_t sx, int32_t sy, int32_t dx, int32_t dy, int32_t w, int32_t h, uint32_t format)
 {
-    std::lock_guard<std::recursive_mutex> screenGuard(dev.screenLock);
+    std::lock_guard<std::recursive_mutex> screenGuard(dev.Svga3dScreenLock());
 
-    // без Screen Object (драйвер VMware для Windows: кадровый буфер + UPDATE) — прямо в видеопамять
-    const bool toVram = !dev.screenOn;
-    const uint32_t screenW = toVram ? dev.s.width : dev.screenW, screenH = toVram ? dev.s.height : dev.screenH;
-    const uint32_t vramPitch = dev.Pitch();
+    PcSvga3dHost::Screen screen;
 
-    if (toVram && (dev.s.bpp != 32 || (size_t)vramPitch * screenH > dev.m.vram.size()))
+    if (!dev.Svga3dScreen(screen) || !screen.base)
     {
         return;
     }
 
-    for (int32_t row = 0; row < h; row++)
+    // Обрезаем прямоугольник один раз, по границам источника и экрана.
+    const int64_t left = std::max({int64_t{0}, -int64_t{sx}, -int64_t{dx}});
+    const int64_t top = std::max({int64_t{0}, -int64_t{sy}, -int64_t{dy}});
+    const int64_t right = std::min({int64_t{w}, int64_t{src.width} - sx, int64_t{screen.width} - dx});
+    const int64_t bottom = std::min({int64_t{h}, int64_t{src.height} - sy, int64_t{screen.height} - dy});
+    if (left >= right || top >= bottom)
     {
-        int32_t ys = sy + row, yd = dy + row;
+        return;
+    }
 
-        if (ys < 0 || yd < 0 || (uint32_t)ys >= src.height || (uint32_t)yd >= screenH)
+    if (format < FmtX8R8G8B8 || format > FmtA4R4G4B4) return;
+    const size_t srcPixel = format >= FmtR5G6B5 ? 2 : 4;
+    const size_t count = (size_t)(right - left);
+    const size_t srcX = (size_t)(sx + left) * srcPixel;
+    const size_t dstX = (size_t)(dx + left) * 4;
+    if (srcX + count * srcPixel > src.pitch || dstX + count * 4 > screen.pitch ||
+        (size_t)(sy + bottom - 1) * src.pitch + srcX + count * srcPixel > src.data.size())
+    {
+        return;
+    }
+
+    for (int64_t row = top; row < bottom; row++)
+    {
+        const uint8_t* in = src.data.data() + (size_t)(sy + row) * src.pitch + srcX;
+        uint8_t* out = screen.base + (size_t)(dy + row) * screen.pitch + dstX;
+        if (srcPixel == 2)
         {
-            continue;
+            for (size_t col = 0; col < count; col++)
+            {
+                const uint32_t px = 0xFF000000u | LoadColor(in + col * 2, format);
+                std::memcpy(out + col * 4, &px, 4);
+            }
         }
-
-        for (int32_t col = 0; col < w; col++)
+        else
         {
-            int32_t xs = sx + col, xd = dx + col;
-
-            if (xs < 0 || xd < 0 || (uint32_t)xs >= src.width || (uint32_t)xd >= screenW)
+            for (size_t col = 0; col < count; col++)
             {
-                continue;
-            }
-
-            uint32_t px;
-
-            if (format == FmtR5G6B5)
-            {
-                uint16_t v;
-                std::memcpy(&v, src.data.data() + (size_t)ys * src.pitch + (size_t)xs * 2, 2);
-                px = ((v & 0xF800u) << 8) | ((v & 0x07E0u) << 5) | ((v & 0x1Fu) << 3);
-            }
-            else
-            {
-                std::memcpy(&px, src.data.data() + (size_t)ys * src.pitch + (size_t)xs * 4, 4);
-            }
-
-            px |= 0xFF000000u;
-
-            if (toVram)
-            {
-                std::memcpy(dev.m.vram.data() + (size_t)yd * vramPitch + (size_t)xd * 4, &px, 4);
-            }
-            else
-            {
-                dev.screen[(size_t)yd * dev.screenW + xd] = px;
+                uint32_t px;
+                std::memcpy(&px, in + col * 4, 4);
+                px |= 0xFF000000u;
+                std::memcpy(out + col * 4, &px, 4);
             }
         }
     }
@@ -506,6 +659,38 @@ namespace
         explicit ScopeNs(uint64_t& t) : total(t) {}
         ~ScopeNs() { total += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count(); }
     };
+}
+
+
+void PcSvga3d::RecordPresent()
+{
+    ++presents;
+#if defined(DIMOBOX_ANDROID)
+    AndroidPresentMeter::Record();
+#endif
+    if (!measureFrames)
+    {
+        return;
+    }
+
+    using namespace std::chrono;
+    const auto now = steady_clock::now();
+    if (lastPresent == steady_clock::time_point{})
+    {
+        firstPresent = now;
+    }
+    else if (lastPresent - firstPresent >= seconds(5))
+    {
+        const auto elapsed = now - lastPresent;
+        const auto ms = duration_cast<milliseconds>(elapsed).count();
+        ++frameMs[(size_t)std::min<int64_t>(ms, frameMs.size() - 1)];
+        ++frameIntervals;
+        if (elapsed > nanoseconds(16666667))
+        {
+            ++framesOverBudget;
+        }
+    }
+    lastPresent = now;
 }
 
 
@@ -538,16 +723,89 @@ void PcSvga3d::Command(uint32_t id, const uint32_t* b, uint32_t size)
             {
                 GlForget(it->second);
                 surfaces.erase(it);
+                destroys++;
             }
         }
         break;
 
     case 1043:  // SURFACE_STRETCHBLT: src, dst {sid, face, mip}, boxSrc, boxDest {x,y,z,w,h,d}, режим (0 точки, 1 линейно)
-        if (size >= 76 && GlOn())
+    {
+        if (size < 76) break;
+        Mip* src = Image(b[0], b[1], b[2]);
+        Mip* dst = Image(b[3], b[4], b[5]);
+        const uint32_t sx=b[6], sy=b[7], sw=b[9], sh=b[10], dx=b[12], dy=b[13], dw=b[15], dh=b[16];
+        if (!src || !dst || !sw || !sh || !dw || !dh || b[8] || b[14] ||
+            sx >= src->width || sy >= src->height || sw > src->width - sx || sh > src->height - sy ||
+            dx >= dst->width || dy >= dst->height || dw > dst->width - dx || dh > dst->height - dy) break;
+        const auto& sf = surfaces.at(b[0]);
+        const auto& df = surfaces.at(b[3]);
+        if ((sf.flags | df.flags) & (HintIndexBuffer | HintVertexBuffer)) break;
+        if (src != dst && GlOn() && GlBlit(b[0], b[1], b[2], b[3], b[4], b[5],
+            sx, sy, sw, sh, dx, dy, dw, dh, b[18] == 1)) break;
+        if (sf.format < 1 || sf.format > 6 || df.format < 1 || df.format > 6) break;
+        const size_t sb = BytesPerPixel(sf.format, sf.flags), db = BytesPerPixel(df.format, df.flags);
+        if (src->glNewer) GlSync(b[0]);
+        if (dst->glNewer) GlSync(b[3]);
+        const uint8_t* input = src->data.data() + size_t(sy) * src->pitch + size_t(sx) * sb;
+        size_t pitch = src->pitch;
+        std::vector<uint8_t> saved;
+        if (src == dst)
         {
-            GlBlit(b[0], b[1], b[2], b[3], b[4], b[5], (int)b[6], (int)b[7], (int)b[9], (int)b[10], (int)b[12], (int)b[13], (int)b[15], (int)b[16], b[18] == 1);
+            // Read the original rectangle even when the write covers later samples.
+            saved.resize(sw * sb * sh);
+            for (size_t y = 0; y < sh; ++y)
+                std::memcpy(saved.data() + y * sw * sb, input + y * pitch, sw * sb);
+            pitch = sw * sb;
+            input = saved.data();
         }
+        struct SampleAxis { uint32_t first, second, weight; };
+        auto axis = [](uint32_t p, uint32_t n, uint32_t count, bool linear) -> SampleAxis
+        {
+            // Map pixel centres, clamp the taps to the source rectangle.
+            uint64_t center = (uint64_t(2) * p + 1) * n;
+            if (!linear)
+            {
+                uint32_t i = uint32_t(center / (2ull * count));
+                return {i, i, 0};
+            }
+            if (center <= count) return {0, 0, 0};
+            const uint64_t pos = ((center - count) / (2ull * count)) * 256 +
+                ((center - count) % (2ull * count)) * 128 / count;
+            const uint32_t i = uint32_t(pos >> 8);
+            return {i, std::min(i + 1, n - 1), uint32_t(pos & 255)};
+        };
+        auto mix = [](uint32_t a, uint32_t c, uint32_t weight)
+        {
+            const uint32_t mask = 0x00FF00FF;
+            auto pair = [&](uint32_t l, uint32_t r) {
+                return ((((l & mask) * (256 - weight) + (r & mask) * weight) + 0x00800080) >> 8) & mask;
+            };
+            return pair(a, c) | (pair(a >> 8, c >> 8) << 8);
+        };
+        const bool linear = b[18] == 1;
+        // Keep the lookup table bounded even for very wide one-row surfaces.
+        std::vector<SampleAxis> columns(std::min(dw, 16384u));
+        for (uint32_t x = 0; x < columns.size(); ++x) columns[x] = axis(x, sw, dw, linear);
+        for (uint32_t y = 0; y < dh; ++y)
+        {
+            const auto v = axis(y, sh, dh, linear);
+            auto* out = dst->data.data() + size_t(dy + y) * dst->pitch + size_t(dx) * db;
+            for (uint32_t x = 0; x < dw; ++x, out += db)
+            {
+                const auto u = x < columns.size() ? columns[x] : axis(x, sw, dw, linear);
+                auto sample = [&](uint32_t row) {
+                    const auto* line = input + row * pitch;
+                    const uint32_t c = LoadColor(line + u.first * sb, sf.format);
+                    return u.weight ? mix(c, LoadColor(line + u.second * sb, sf.format), u.weight) : c;
+                };
+                const uint32_t color = v.weight ? mix(sample(v.first), sample(v.second), v.weight) : sample(v.first);
+                if (db == 4) std::memcpy(out, &color, 4);
+                else { const uint16_t p = Pack16(color, df.format); std::memcpy(out, &p, 2); }
+            }
+        }
+        if (gl) GlMarkDirty(b[3], b[4], b[5], 0, dst->data.size());
         break;
+    }
 
     case CmdSurfaceCopy:
         SurfaceCopy(b, size);
@@ -566,6 +824,8 @@ void PcSvga3d::Command(uint32_t id, const uint32_t* b, uint32_t size)
         {
             Context& c = contexts[b[0]];
             c = Context{};
+            // Повторно созданный контекст с тем же cid не наследует кэш uniform.
+            c.constGen = (++contextsMade) << 32;
 
             // разумные значения, пока драйвер их не задал
             c.rs[47] = 0xF;         // COLORWRITEENABLE
@@ -590,7 +850,7 @@ void PcSvga3d::Command(uint32_t id, const uint32_t* b, uint32_t size)
         {
             const uint32_t result[3] = { 12, 1, 1 };    // размер, SUCCEEDED, «образцы прошли»
 
-            dev.GmrWrite(b[2], b[3], result, sizeof(result));
+            dev.Svga3dWrite(b[2], b[3], result, sizeof(result));
         }
         break;
 
@@ -690,26 +950,31 @@ void PcSvga3d::Command(uint32_t id, const uint32_t* b, uint32_t size)
         if (size >= 32)
         {
             Context& c = contexts[b[0]];
-            c.constGen++;
             uint32_t reg = b[1], count = (size - 16) / 16;
             bool vs = b[2] == 1;
-
-            for (uint32_t i = 0; i < count; i++)
+            // D3D9 повторно задаёт одинаковые константы при смене материала.
+            // Загрузка uniform нужна только после фактического изменения.
+            if (b[3] < 2)
             {
-                const uint32_t* v = b + 4 + i * 4;
-                uint32_t r = reg + i;
-
-                if (b[3] == 0 && r < 256)
+                static_assert(sizeof(Sm3::Vec4) == 16 && sizeof(c.vsInt[0]) == 16);
+                uint32_t limit = b[3] == 0 ? 256 : 16;
+                if (reg >= limit) break;
+                size_t bytes = std::min(count, limit - reg) * 16;
+                void* dst = b[3] == 0 ? (void*)&(vs ? c.vsConst : c.psConst)[reg]
+                                      : (void*)&(vs ? c.vsInt : c.psInt)[reg];
+                if (std::memcmp(dst, b + 4, bytes))
                 {
-                    std::memcpy(&(vs ? c.vsConst : c.psConst)[r], v, 16);
+                    std::memcpy(dst, b + 4, bytes);
+                    ++c.constGen;
                 }
-                else if (b[3] == 1 && r < 16)
+            }
+            else if (b[3] == 2 && reg < 16)
+            {
+                bool* dst = (vs ? c.vsBool : c.psBool) + reg;
+                for (uint32_t i = 0; i < std::min(count, 16u - reg); ++i)
                 {
-                    std::memcpy((vs ? c.vsInt : c.psInt)[r], v, 16);
-                }
-                else if (b[3] == 2 && r < 16)
-                {
-                    (vs ? c.vsBool : c.psBool)[r] = v[0] != 0;
+                    bool value = b[4 + i * 4] != 0;
+                    if (dst[i] != value) { dst[i] = value; ++c.constGen; }
                 }
             }
         }
@@ -750,7 +1015,7 @@ void PcSvga3d::Command(uint32_t id, const uint32_t* b, uint32_t size)
             break;
         }
 
-        presents++;
+        RecordPresent();
 
         if (gl) GlSync(b[0]);
 
@@ -773,7 +1038,7 @@ void PcSvga3d::Command(uint32_t id, const uint32_t* b, uint32_t size)
             break;
         }
 
-        presents++;
+        RecordPresent();
 
         if (gl) GlSync(b[0]);
 
@@ -788,6 +1053,15 @@ void PcSvga3d::Command(uint32_t id, const uint32_t* b, uint32_t size)
         }
         break;
     }
+
+    case 1999:
+        // своя команда Dimobox: строка журнала d3d9-прокси гостя -> trace.txt (машина без окна)
+        if (pcTrace && size)
+        {
+            std::fprintf(pcTrace, "d3d9: %.*s\n", (int)strnlen((const char*)b, size), (const char*)b);
+            std::fflush(pcTrace);
+        }
+        break;
 
     default:
         break;

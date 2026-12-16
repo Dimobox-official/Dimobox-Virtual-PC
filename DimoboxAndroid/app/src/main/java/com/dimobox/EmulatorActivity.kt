@@ -32,9 +32,14 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var vm: Vm
     private val fds = mutableListOf<ParcelFileDescriptor>()
     private val ui = Handler(Looper.getMainLooper())
+    // проброс USB-устройств телефона в машину
+    private val usbPass by lazy { UsbPass(this).also { p -> p.exclude = { it.deviceName == usbDisk.deviceName } } }
+    private val usbDisk by lazy { UsbDisk(this) }
     private var frameW = 0
     private var powerPressed = 0L
     private var frameH = 0
+    private var frameMaxW = 0
+    private var frameMaxH = 0
     private var floppyPath: String? = null
     private var cdPath: String? = null
     private var floppyName: String? = null
@@ -44,6 +49,24 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
     // зажатые модификаторы панели: скан-код -> кнопка
     private val sticky = LinkedHashMap<Int, MaterialButton>()
 
+    private val coreDataPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) NativeBridge.coreFilePicked("", "", "Выбор отменён")
+        else Thread {
+            val temp = File(cacheDir, "core-import-${System.nanoTime()}.tmp")
+            try {
+                val name = VmImport.displayName(this, uri)
+                contentResolver.openInputStream(uri)!!.use { input -> temp.outputStream().use { output ->
+                    val buffer = ByteArray(65536); var total = 0L
+                    while (true) {
+                        val n = input.read(buffer); if (n < 0) break
+                        total += n; require(total <= (32L shl 20)) { "Файл больше 32 МиБ" }
+                        output.write(buffer, 0, n)
+                    }
+                } }
+                NativeBridge.coreFilePicked(temp.absolutePath, name, "")
+            } catch (e: Exception) { temp.delete(); NativeBridge.coreFilePicked("", "", e.message ?: "Ошибка чтения") }
+        }.start()
+    }
     private val cdPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             try { contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
@@ -79,7 +102,7 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
             setProfile(name)
             Toast.makeText(this, T.t("Imported: ", "Загружен набор: ", "Завантажено набір: ") + name, Toast.LENGTH_LONG).show()
         } catch (e: Exception) {
-            Toast.makeText(this, T.t("Not a controls file: ", "Это не файл управления: ", "Це не файл керування: ") + e.message, Toast.LENGTH_LONG).show()
+            Toast.makeText(this, T.t("Not a controls file: ", "Это не файл управления: ", "Це не файл керування: ") + ErrorText.message(e.message), Toast.LENGTH_LONG).show()
         }
     }
 
@@ -89,7 +112,7 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
             contentResolver.openOutputStream(uri)!!.use { ControlProfiles.export(this, profile, it) }
             Toast.makeText(this, T.t("Saved", "Сохранено", "Збережено"), Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
-            Toast.makeText(this, e.message ?: "?", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, ErrorText.message(e.message), Toast.LENGTH_LONG).show()
         }
     }
 
@@ -102,7 +125,7 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
             contentResolver.openInputStream(uri)!!.use { target(ControlProfiles.addAsset(this, profile, it, ext)) }
             overlay.changed()
         } catch (e: Exception) {
-            Toast.makeText(this, e.message ?: "?", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, ErrorText.message(e.message), Toast.LENGTH_LONG).show()
         }
     }
 
@@ -119,15 +142,16 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
             val size = NativeBridge.frameSize()
             if (size[0] != frameW || size[1] != frameH) {
                 frameW = size[0]; frameH = size[1]
+                frameMaxW = size[2]; frameMaxH = size[3]
                 layoutScreen()
             }
             // в оболочке нажали в поле ввода (адрес браузера, Блокнот…) — открыть клавиатуру
             val wants = NativeBridge.wantsText()
-            if (wants && !wantedText) {
-                if (builtinKeyboard()) { keyboard.visibility = View.VISIBLE; keyboard.bringToFront() }
+            if (wants && !wantedText && !input.hardKeyboard()) {
+                if (builtinKeyboard()) keyboard.open()
                 else {
                     input.requestFocus()
-                    getSystemService(InputMethodManager::class.java).showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+                    androidx.core.content.ContextCompat.getSystemService(this@EmulatorActivity, InputMethodManager::class.java)!!.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
                 }
             }
             wantedText = wants
@@ -143,12 +167,14 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
     override fun onCreate(savedInstanceState: Bundle?) {
         Themes.apply(this, fullscreen = true)
         super.onCreate(savedInstanceState)
+        CoreFilePicker.choose = { runOnUiThread { coreDataPicker.launch(arrayOf("*/*")) } }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContentView(R.layout.activity_emulator)
         immersive()
 
         screen = findViewById(R.id.screen)
         input = findViewById(R.id.touch)
+        input.frame = findViewById(R.id.screen)
         status = findViewById(R.id.status)
         keyBar = findViewById(R.id.keyBar)
         screen.holder.addCallback(this)
@@ -183,37 +209,85 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
         overlay = ControlsOverlay(this, input)
         val root = findViewById<FrameLayout>(R.id.root)
         root.addView(overlay, root.indexOfChild(input) + 1, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        // набор кнопок: по умолчанию — как в Vectras
+        // набор кнопок: по умолчанию — как в Vectras VM
         val names = ControlProfiles.names(this)
-        val chosen = ui("controls", Global.defaultControls(this))
+        val chosen = ControlProfiles.fixName(ui("controls", Global.defaultControls(this)))
         overlay.haptics = Global.haptics(this)
         profile = if (chosen.isEmpty() || chosen in names) chosen else ""
         overlay.controls = if (profile.isEmpty()) mutableListOf() else ControlProfiles.load(this, profile)
         overlay.assets = if (profile.isEmpty()) null else ControlProfiles.assets(this, profile)
         overlay.opacity = (ui("controlsAlpha", "55").toIntOrNull() ?: 55) / 100f
         NativeBridge.setRender(ui("render", "gl") == "gl", ui("filter", "sharp") == "smooth")
+        NativeBridge.setCrt(ui("crt", "0") == "1")
         findViewById<View>(R.id.btnKeys).setOnClickListener { keyPanel.collapsed = !keyPanel.collapsed }
         findViewById<View>(R.id.btnMenu).setOnClickListener { showMenu(it) }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() = confirmQuit()
+            override fun handleOnBackPressed() {
+                when {
+                    keyboard.visibility == View.VISIBLE -> keyboard.close()
+                    onTelevision() -> showMenu(findViewById(R.id.btnMenu))
+                    else -> confirmQuit()
+                }
+            }
         })
 
         cdPath = vm.uri("cd")?.let { open(Uri.parse(it), "r") }
         cdName = vm.uriName("cd")
         floppyPath = vm.uri("fd")?.let { open(Uri.parse(it), "rw") ?: open(Uri.parse(it), "r") }
         floppyName = vm.uriName("fd")
-        val hdd = vm.uri("hd")?.let { open(Uri.parse(it), "rw") }
-
-        val error = NativeBridge.start(vm.dir.absolutePath, cdPath, floppyPath, hdd)
-        Global.runningVmDir = if (error == null) vm.dir.absolutePath else null
-        if (error == null) EmulatorService.start(this, vm.dir.absolutePath)
-        if (error != null) {
-            Toast.makeText(this, getString(R.string.error_start, error), Toast.LENGTH_LONG).show()
+        val hddUri = vm.uri("hd")
+        val hdd = hddUri?.let { open(Uri.parse(it), "rw") }
+        if (hddUri != null && hdd == null) {
+            Toast.makeText(this, T.t(
+                "Cannot open the selected hard disk for writing. Select it again in the VM settings.",
+                "Нет доступа на запись к выбранному диску. Выберите его заново в настройках ВМ.",
+                "Немає доступу на запис до вибраного диска. Виберіть його знову в налаштуваннях ВМ."
+            ), Toast.LENGTH_LONG).show()
             finish()
             return
         }
-        resumeIfSuspended()
+
+        // USB-флешка телефона как диск (установка Windows с флешки): сначала доступ Android и открытие, потом запуск
+        if (ui("usbDisk", "0") == "1") {
+            Toast.makeText(this, T.t("Connecting the USB flash drive…", "Подключение USB-флешки…", "Підключення USB-флешки…"), Toast.LENGTH_SHORT).show()
+            usbDisk.open(vm.dir.absolutePath, ui("usbDiskWrite", "0") == "1", ui("usbBootFirst", "0") == "1") { _, text ->
+                Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+                if (!isFinishing && !isDestroyed) launch(hdd)
+            }
+        } else {
+            launch(hdd)
+        }
+    }
+
+    // запуск машины (после подключения флешки, если она выбрана)
+    private fun launch(hdd: String?) {
+        // свой драйвер GPU (Turnip) выбран — 3D гостя через Zink; при ошибке остаётся GLES телефона.
+        NativeVk.prepareZink(this)?.takeIf { it.isNotEmpty() }?.let { android.util.Log.w("Dimobox", it) }
+        val scsi = Array(7) { "" }
+        if (vm.flag("scsi", false)) for (i in 0..6) {
+            val uri = vm.uri("scsi$i") ?: continue
+            val path = if (vm.flag("scsiCd$i", false)) open(Uri.parse(uri), "r") else open(Uri.parse(uri), "rw")
+            if (path == null) {
+                Toast.makeText(this, T.t("Cannot open SCSI ID $i. Select its image again.", "Нет доступа к SCSI ID $i. Выберите образ заново.", "Немає доступу до SCSI ID $i. Виберіть образ знову."), Toast.LENGTH_LONG).show()
+                finish(); return
+            }
+            scsi[i] = path
+        }
+        val suspendDir = File(vm.dir, SUSPEND)
+        val restore = SuspendState.claim(vm, suspendDir)
+        val error = NativeBridge.start(vm.dir.absolutePath, cdPath, floppyPath, hdd, scsi, restore?.absolutePath, usbDisk.ticket)
+        if (error != null && restore != null) SuspendState.cancelClaim(restore)
+        Global.runningVmDir = if (error == null) vm.dir.absolutePath else null
+        if (error == null) EmulatorService.start(this, vm.dir.absolutePath)
+        if (error != null) {
+            Toast.makeText(this, getString(R.string.error_start, ErrorText.message(error)), Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
+        if (restore != null) waitForRestore(restore)
+        usbPass.start()
+        touchChanged()
         Toast.makeText(this, R.string.mouse_help, Toast.LENGTH_LONG).show()
         input.requestFocus()
         ui.postDelayed(tick, 300)
@@ -242,6 +316,12 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        input.resetMouse()
+        // подключили или отключили физическую клавиатуру: переподключить ввод (без Gboard при физической) и спрятать панели
+        val imm = androidx.core.content.ContextCompat.getSystemService(this@EmulatorActivity, InputMethodManager::class.java)!!
+        if (input.hardKeyboard()) imm.hideSoftInputFromWindow(input.windowToken, 0)
+        imm.restartInput(input)
+        immersive()
         findViewById<View>(R.id.root).post { layoutScreen() }
     }
 
@@ -274,10 +354,12 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val rw = root.width.toFloat()
         val rh = root.height.toFloat()
         if (rw <= 0 || rh <= 0 || frameW <= 0 || frameH <= 0) return
-        // гостевые дополнения подстроят разрешение под экран: высота до 720 (выше — лишняя нагрузка на телефон)
-        if (rw > rh) {
-            val dh = kotlin.math.min(rh, 720f)
-            NativeBridge.setDesiredSize((rw * dh / rh).toInt(), dh.toInt())
+        val full = ui("fullScreenSize", "0") == "1"
+        val bounds = if (full && android.os.Build.VERSION.SDK_INT >= 30 && !isInMultiWindowMode)
+            windowManager.currentWindowMetrics.bounds else null
+        DisplayTarget.size(bounds?.width() ?: root.width, bounds?.height() ?: root.height,
+            full, frameMaxW, frameMaxH)?.let { (w, h) ->
+            NativeBridge.setDesiredSize(w, h)
         }
         var aspect = frameW.toFloat() / frameH
         if (frameW <= 720 && frameH <= 400) aspect = 4f / 3f
@@ -292,23 +374,50 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
             else -> if (h > rh) { h = rh; w = h * aspect }
         }
-        screen.layoutParams = FrameLayout.LayoutParams(w.toInt(), h.toInt(), android.view.Gravity.CENTER)
+        if (screen.layoutParams.width != w.toInt() || screen.layoutParams.height != h.toInt())
+            screen.layoutParams = FrameLayout.LayoutParams(w.toInt(), h.toInt(), android.view.Gravity.CENTER)
         input.scale = frameW / w
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) = NativeBridge.setSurface(holder.surface)
+    private fun requestRefreshRate(holder: SurfaceHolder) {
+        if (ui("highRefresh", "0") != "1" || !holder.surface.isValid) return
+        val display = screen.display ?: return
+        val rates = if (android.os.Build.VERSION.SDK_INT >= 23) {
+            val current = display.mode
+            display.supportedModes.filter {
+                it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight
+            }.map { it.refreshRate }
+        } else {
+            @Suppress("DEPRECATION")
+            display.supportedRefreshRates.toList()
+        }
+        val target = DisplayTarget.rate(rates)
+        if (target <= 60f) return
+        // Это запрос Android, без вмешательства в таймеры и частоту процессора гостя.
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            try {
+                holder.surface.setFrameRate(target, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+            } catch (_: IllegalStateException) { /* Surface уже заменена при повороте. */ }
+        } else {
+            window.attributes = window.attributes.apply { preferredRefreshRate = target }
+        }
+    }
+
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        requestRefreshRate(holder)
+        NativeBridge.setSurface(holder.surface)
+    }
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = NativeBridge.setSurface(holder.surface)
     override fun surfaceDestroyed(holder: SurfaceHolder) = NativeBridge.setSurface(null)
 
     private fun builtinKeyboard() = ui("builtinKeyboard", if (Global.builtinKeyboard(this)) "1" else "0") == "1"
 
     private fun togglePanel() {
-        keyboard.visibility = if (keyboard.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-        keyboard.bringToFront()
+        if (keyboard.visibility == View.VISIBLE) keyboard.close() else keyboard.open()
     }
 
     private fun toggleKeyboard() {
-        val imm = getSystemService(InputMethodManager::class.java)
+        val imm = androidx.core.content.ContextCompat.getSystemService(this@EmulatorActivity, InputMethodManager::class.java)!!
         input.requestFocus()
         @Suppress("DEPRECATION")
         imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0)
@@ -437,6 +546,7 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val menu = MenuCard(this)
 
         menu.section(getString(R.string.menu_options), vm.name)
+        if (onTelevision()) menu.item(R.drawable.ic_m_keyboard, getString(R.string.keyboard)) { togglePanel() }
         menu.item(R.drawable.ic_m_screenshot, getString(R.string.menu_screenshot)) { screenshot() }
         menu.item(R.drawable.ic_m_console, getString(R.string.menu_console)) { showConsole() }
         val paused = NativeBridge.status().contains("||")
@@ -463,17 +573,26 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
             floppyName = null
             NativeBridge.changeMedia("", cdPath ?: "")
         }
+        menu.item(R.drawable.ic_m_usb, T.t("USB devices", "USB-устройства", "USB-пристрої")) { usbPass.showDevices() }
+        menu.toggle(R.drawable.ic_m_usb, T.t("Touch screen and tilt sensor", "Сенсорный экран и датчик наклона", "Сенсорний екран і датчик нахилу"),
+            NativeBridge.touchEnabled()) { on -> setTouch(on) }
 
         menu.section(getString(R.string.menu_tools))
         menu.item(R.drawable.ic_m_gamepad, getString(R.string.menu_buttons)) { chooseProfile() }
         menu.item(R.drawable.ic_m_edit, getString(R.string.menu_edit_buttons)) { editControls() }
+        menu.item(R.drawable.ic_m_keyboard, T.t("Type clipboard text", "Ввести текст из буфера", "Ввести текст з буфера")) { pasteClipboard() }
+        if (ui("render", "gl") == "gl") {
+            menu.toggle(R.drawable.ic_m_stretch, T.t("CRT scanlines", "Строки CRT", "Рядки CRT"), ui("crt", "0") == "1") { on ->
+                saveUi("crt", if (on) "1" else "0")
+                NativeBridge.setCrt(on)
+            }
+        }
         menu.toggle(R.drawable.ic_m_keyboard, getString(R.string.menu_pc_keyboard), builtinKeyboard()) { on ->
             saveUi("builtinKeyboard", if (on) "1" else "0")
-            keyboard.visibility = if (on) View.VISIBLE else View.GONE
             if (on) {
-                keyboard.bringToFront()
-                getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(input.windowToken, 0)
-            }
+                keyboard.open()
+                androidx.core.content.ContextCompat.getSystemService(this@EmulatorActivity, InputMethodManager::class.java)!!.hideSoftInputFromWindow(input.windowToken, 0)
+            } else keyboard.close()
         }
         menu.toggle(R.drawable.ic_m_keybar, getString(R.string.menu_key_bar), !keyPanel.collapsed) { on -> keyPanel.collapsed = !on }
         menu.toggle(R.drawable.ic_m_stretch, getString(R.string.menu_stretch), ui("scale", "fit") == "stretch") { on ->
@@ -503,6 +622,44 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
         menu.show()
     }
 
+    private var clipboardInput: Runnable? = null
+
+    private fun pasteClipboard() {
+        val clipboard = androidx.core.content.ContextCompat.getSystemService(this@EmulatorActivity, android.content.ClipboardManager::class.java)!!
+        val clip = clipboard.primaryClip
+        val text = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).text?.toString() else null
+        val keys = text.orEmpty().take(2048).replace("\r\n", "\n").replace('\r', '\n')
+            .mapNotNull { KeyMap.fromChar(it, input.russianLayout) }
+        if (keys.isEmpty()) {
+            Toast.makeText(this, T.t("No text that can be typed", "Нет текста для ввода", "Немає тексту для введення"), Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (NativeBridge.status().contains("||")) {
+            Toast.makeText(this, T.t("Resume the VM before typing", "Сначала продолжите работу ВМ", "Спочатку продовжте роботу ВМ"), Toast.LENGTH_SHORT).show()
+            return
+        }
+        stopClipboardInput()
+        var index = 0
+        val sender = object : Runnable {
+            override fun run() {
+                if (clipboardInput !== this || isFinishing || !hasWindowFocus() || Global.runningVmDir == null) {
+                    stopClipboardInput()
+                    return
+                }
+                val (key, shift) = keys[index++]
+                input.tapKey(key, shift)
+                if (index < keys.size) ui.postDelayed(this, 16) else clipboardInput = null
+            }
+        }
+        clipboardInput = sender
+        ui.postDelayed(sender, 180)
+    }
+
+    private fun stopClipboardInput() {
+        clipboardInput?.let { ui.removeCallbacks(it) }
+        clipboardInput = null
+    }
+
     // консоль: состояние машины и журнал приложения с ядром (системный журнал этого процесса)
     private fun showConsole() {
         val dp = resources.displayMetrics.density
@@ -530,7 +687,9 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     e.message ?: ""
                 }
                 ui.post {
-                    log.text = NativeBridge.status() + "\n\n" + lines.ifEmpty { getString(R.string.console_empty) }
+                    val serial = NativeBridge.serialLog()
+                    val guest = if (serial.isBlank()) "" else "\n\nCOM1 (ttyS0)\n$serial"
+                    log.text = NativeBridge.status() + "\n\n" + lines.ifEmpty { getString(R.string.console_empty) } + guest
                     scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
                 }
             }.start()
@@ -547,7 +706,7 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun copyText(text: CharSequence) {
-        getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("Dimobox", text))
+        androidx.core.content.ContextCompat.getSystemService(this@EmulatorActivity, android.content.ClipboardManager::class.java)!!.setPrimaryClip(android.content.ClipData.newPlainText("Dimobox", text))
         Toast.makeText(this, R.string.copied, Toast.LENGTH_SHORT).show()
     }
 
@@ -564,8 +723,15 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
     // одна кнопка на работающей машине: диск гостевых дополнений в привод и общая папка как диск — без перезагрузки
     private fun connectGuestTools() {
         Toast.makeText(this, T.t("Please wait…", "Подождите…", "Зачекайте…"), Toast.LENGTH_SHORT).show()
+        val previousCd = cdPath
         Thread {
-            val iso = extractGuestIso()
+            val iso = GuestIso.extract(this)
+            if (iso == null) {
+                ui.post {
+                    if (!isFinishing && !isDestroyed) Toast.makeText(this, GuestIso.errorMessage(), Toast.LENGTH_LONG).show()
+                }
+                return@Thread
+            }
             var folder = vm.cfg["shared"].orEmpty()
             if (folder.isEmpty()) {
                 // память телефона, если есть доступ ко всем файлам; иначе папка приложения
@@ -574,17 +740,24 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 else File(getExternalFilesDir(null) ?: filesDir, "Shared").absolutePath
             }
             File(folder).mkdirs()
+            if (isFinishing || isDestroyed) return@Thread
+            // Составление списка большой общей папки не должно блокировать UI.
             val attached = NativeBridge.attachShared(folder)
             ui.post {
-                if (iso != null) {
-                    cdPath = iso.absolutePath
-                    cdName = iso.name
-                    NativeBridge.changeMedia(floppyPath ?: "", iso.absolutePath)
-                }
+                if (isFinishing || isDestroyed) return@post
                 if (attached) {
                     vm.cfg["shared"] = folder
                     vm.save()
                 }
+                if (cdPath != previousCd) return@post
+                cdPath = iso.absolutePath
+                cdName = iso.name
+                // Сначала пустой лоток, затем новый диск, чтобы Windows заметила смену.
+                NativeBridge.changeMedia(floppyPath ?: "", "")
+                ui.postDelayed({
+                    if (!isFinishing && !isDestroyed && cdPath == iso.absolutePath)
+                        NativeBridge.changeMedia(floppyPath ?: "", iso.absolutePath)
+                }, 1200)
                 MaterialAlertDialogBuilder(this).setTitle(T.t("Guest Additions", "Гостевые дополнения", "Гостьові доповнення"))
                     .setMessage(T.t("Disc inserted: run DimoboxTools.exe from the CD drive in Windows.\n\nShared folder: ", "Диск вставлен: в Windows запустите DimoboxTools.exe с привода CD.\n\nОбщая папка: ", "Диск вставлено: у Windows запустіть DimoboxTools.exe з приводу CD.\n\nСпільна тека: ") + (if (attached) folder else "?") +
                         T.t("\n\nWith the additions installed it appears as a new disk within seconds, otherwise after a restart of Windows.", "\n\nЕсли дополнения уже установлены, она появится новым диском за несколько секунд, иначе — после перезагрузки Windows.", "\n\nЯкщо доповнення вже встановлено, вона з'явиться новим диском за кілька секунд, інакше — після перезавантаження Windows."))
@@ -592,9 +765,6 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
         }.start()
     }
-
-    // образ дополнений из APK — в файл приложения (один раз на версию)
-    private fun extractGuestIso(): File? = GuestIso.extract(this)
 
     // снимок состояния машины (память, процессор, устройства, диск) в папку ВМ/snapshots/quick
     private fun snapshot(cmd: Int) {
@@ -605,12 +775,12 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
         dir.mkdirs()
         Toast.makeText(this, T.t("Please wait…", "Подождите…", "Зачекайте…"), Toast.LENGTH_SHORT).show()
-        Thread {
+        suspendQueue.execute {
             val error = NativeBridge.snapshot(cmd, dir.absolutePath)
             ui.post {
-                Toast.makeText(this, if (error.isEmpty()) T.t("Done", "Готово", "Готово") else error, Toast.LENGTH_LONG).show()
+                Toast.makeText(this, if (error.isEmpty()) T.t("Done", "Готово", "Готово") else ErrorText.message(error), Toast.LENGTH_LONG).show()
             }
-        }.start()
+        }
     }
 
     private fun screenshot() {
@@ -796,7 +966,7 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 val picked = keys.filterIndexed { i, _ -> checked[i] }
                 if (picked.isNotEmpty()) {
                     val label = picked.joinToString("+") {
-                        when (it.second) { PcKeys.MOUSE_LEFT -> "ЛКМ"; PcKeys.MOUSE_RIGHT -> "ПКМ"; PcKeys.MOUSE_MIDDLE -> "СКМ"; PcKeys.TOGGLE -> "☰"; else -> it.first }
+                        when (it.second) { PcKeys.MOUSE_LEFT -> T.t("LMB", "ЛКМ", "ЛКМ"); PcKeys.MOUSE_RIGHT -> T.t("RMB", "ПКМ", "ПКМ"); PcKeys.MOUSE_MIDDLE -> T.t("MMB", "СКМ", "СКМ"); PcKeys.TOGGLE -> "☰"; else -> it.first }
                     }
                     done(picked.map { it.second }.toMutableList(), label)
                 }
@@ -820,10 +990,6 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private val SUSPEND = "snapshots/suspend"
 
-    // отпечаток машины: настройки и выбранные образы — приостановка годна, только пока они те же
-    private fun suspendPrint(): String = File(vm.dir, "vm.cfg").let { if (it.exists()) it.readText() else "" } +
-        "|hd=" + (vm.uri("hd") ?: "") + "|cd=" + (vm.uri("cd") ?: "")
-
     // все операции со снимками приостановки — по очереди в одном потоке: команды машине не перекрывают друг друга
     // (сворачивание во время восстановления, «Сохранить и выйти» сразу после возврата из фона)
     private val suspendQueue = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -831,41 +997,49 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
     @Volatile private var backgroundSaved = false
     @Volatile private var backgroundSaving = false
 
-    private fun suspendAndQuit() {
-        quitting = true
+    // Снимок 4 останавливает гостя до подтверждения. При отказе накопителя
+    // можно продолжить работу, не теряя запущенные программы.
+    private fun saveSuspended(): String {
         val dir = File(vm.dir, SUSPEND)
-        val print = suspendPrint()
+        if (dir.exists() && !dir.deleteRecursively()) return "Cannot replace saved state"
+        val error = NativeBridge.snapshot(4, dir.absolutePath)
+        if (error.isNotEmpty()) return error
+        return try {
+            SuspendState.commit(vm, dir)
+            ""
+        } catch (e: java.io.IOException) {
+            dir.deleteRecursively()
+            NativeBridge.command(5)
+            e.message ?: "Cannot write saved state"
+        }
+    }
+
+    private fun suspendAndQuit() {
+        if (quitting) return
+        quitting = true
         Toast.makeText(this, T.t("Saving…", "Сохранение…", "Збереження…"), Toast.LENGTH_SHORT).show()
         suspendQueue.execute {
-            dir.deleteRecursively()
-            dir.mkdirs()
-            val error = NativeBridge.snapshot(3, dir.absolutePath)
-            if (error.isEmpty()) File(dir, "print.txt").writeText(print) else dir.deleteRecursively()
+            val error = saveSuspended()
             ui.post {
-                if (error.isNotEmpty()) Toast.makeText(this, error, Toast.LENGTH_LONG).show()
-                finish()
+                if (error.isEmpty()) finish()
+                else {
+                    quitting = false
+                    Toast.makeText(this, ErrorText.message(error), Toast.LENGTH_LONG).show()
+                }
             }
         }
     }
 
-    // горячий старт: приложение свернули (Home, другое приложение, экран погас) — сохранить приостановку без копий
-    // дисков (снимок 4, машина ждёт). Android выгрузит приложение — следующий запуск продолжит с этого места за
-    // секунды; вернулись — снимок удалить (диск дальше меняется) и продолжить работу
     override fun onStop() {
         super.onStop()
-        if (isFinishing || quitting || !Global.pauseInBackground(this)) return
-        val dir = File(vm.dir, SUSPEND)
-        val print = suspendPrint()
+        if (isFinishing || quitting || !Global.pauseInBackground(this) || !NativeBridge.isRunning()) return
         backgroundSaving = true
         suspendQueue.execute {
-            dir.deleteRecursively()
-            dir.mkdirs()
-            val error = NativeBridge.snapshot(4, dir.absolutePath)
-            if (error.isEmpty()) {
-                File(dir, "print.txt").writeText(print)
-                backgroundSaved = true
-            } else dir.deleteRecursively()
-            backgroundSaving = false
+            try {
+                backgroundSaved = saveSuspended().isEmpty()
+            } finally {
+                backgroundSaving = false
+            }
         }
     }
 
@@ -882,20 +1056,15 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
-    // при запуске: есть приостановка с тем же отпечатком — продолжить с неё (она одноразовая: после загрузки удаляется,
-    // ведь диск дальше меняется); иначе — обычная загрузка
-    private fun resumeIfSuspended() {
-        val dir = File(vm.dir, SUSPEND)
-        if (!File(dir, "state.bin").exists()) return
-        val print = File(dir, "print.txt")
-        if (!print.exists() || print.readText() != suspendPrint()) { dir.deleteRecursively(); return }
+    // Команда уже поставлена в очередь до первого шага процессора.
+    private fun waitForRestore(dir: File) {
         Toast.makeText(this, T.t("Resuming…", "Продолжение с сохранённого места…", "Продовження зі збереженого місця…"), Toast.LENGTH_SHORT).show()
         suspendQueue.execute {
-            val error = NativeBridge.snapshot(2, dir.absolutePath)
+            val error = NativeBridge.snapshot(0, dir.absolutePath)
             dir.deleteRecursively()
             if (error.isNotEmpty()) {
                 NativeBridge.command(2)         // не вышло — обычная загрузка с нуля
-                ui.post { Toast.makeText(this, error, Toast.LENGTH_LONG).show() }
+                ui.post { Toast.makeText(this, ErrorText.message(error), Toast.LENGTH_LONG).show() }
             }
         }
     }
@@ -904,6 +1073,7 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
     // Esc, Ctrl+…); громкость и питание остаются телефону
     private fun physicalKey(e: android.view.KeyEvent): Boolean {
         val dev = e.device ?: return false
+        if (onTelevision() && keyboard.hasFocus()) return false
         if (dev.isVirtual || !e.isFromSource(android.view.InputDevice.SOURCE_KEYBOARD)) return false
         if (e.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP || e.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN ||
             e.keyCode == android.view.KeyEvent.KEYCODE_POWER || e.keyCode == android.view.KeyEvent.KEYCODE_BACK) return false
@@ -911,6 +1081,10 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     override fun dispatchKeyEvent(e: android.view.KeyEvent): Boolean {
+        if (onTelevision() && e.keyCode == android.view.KeyEvent.KEYCODE_MENU) {
+            if (e.action == android.view.KeyEvent.ACTION_UP && !e.isCanceled) showMenu(findViewById(R.id.btnMenu))
+            return true
+        }
         if (physicalKey(e) && (e.action == android.view.KeyEvent.ACTION_DOWN || e.action == android.view.KeyEvent.ACTION_UP)) {
             input.sendKey(KeyMap.fromKeyCode(e.keyCode)!!, e.action == android.view.KeyEvent.ACTION_DOWN)
             return true
@@ -956,15 +1130,81 @@ class EmulatorActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     override fun onPause() {
         super.onPause()
+        stopClipboardInput()
         if (android.os.Build.VERSION.SDK_INT >= 26) input.releasePointerCapture()
+        tilt(false)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::vm.isInitialized && Global.runningVmDir != null) {
+            usbPass.rescan()
+            touchChanged()
+        }
+    }
+
+    // ---- сенсорный экран и датчик наклона (USB HID в госте) ----
+    private var tiltOn = false
+    private val tiltListener = object : android.hardware.SensorEventListener {
+        override fun onSensorChanged(e: android.hardware.SensorEvent) {
+            // оси телефона -> оси экрана гостя (как он сейчас повёрнут); у Windows знак обратный: лёжа экраном вверх Z = -1 g
+            val ax = e.values[0]; val ay = e.values[1]; val az = e.values[2]
+            @Suppress("DEPRECATION")
+            val rotation = windowManager.defaultDisplay.rotation
+            val (sx, sy) = when (rotation) {
+                android.view.Surface.ROTATION_90 -> -ay to ax
+                android.view.Surface.ROTATION_180 -> -ax to -ay
+                android.view.Surface.ROTATION_270 -> ay to -ax
+                else -> ax to ay
+            }
+            val g = android.hardware.SensorManager.GRAVITY_EARTH
+            NativeBridge.accel(-sx / g, -sy / g, -az / g)
+        }
+        override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) {}
+    }
+
+    private fun tilt(on: Boolean) {
+        if (on == tiltOn) return
+        val sm = getSystemService(android.content.Context.SENSOR_SERVICE) as android.hardware.SensorManager
+        if (on) {
+            val s = sm.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER) ?: return
+            sm.registerListener(tiltListener, s, android.hardware.SensorManager.SENSOR_DELAY_GAME)
+        } else sm.unregisterListener(tiltListener)
+        tiltOn = on
+    }
+
+    // сенсорный экран включили/выключили (в машине уже переключено): касания и датчик
+    private fun touchChanged() {
+        val on = NativeBridge.touchEnabled()
+        input.direct = on
+        tilt(on)
+    }
+
+    private fun setTouch(on: Boolean) {
+        if (!NativeBridge.setTouch(on)) {
+            Toast.makeText(this, T.t("No free USB port in the VM (4 max): return a device to Android",
+                "В машине нет свободного USB-порта (их 4): верните какое-нибудь устройство в Android",
+                "У машині немає вільного USB-порту (їх 4): поверніть якийсь пристрій в Android"), Toast.LENGTH_LONG).show()
+            return
+        }
+        vm.setFlag("touch", on)
+        vm.save()
+        touchChanged()
+        Toast.makeText(this, if (on) T.t("Touch screen on: touch the VM screen with your fingers (Windows 7+, Linux; XP — as a mouse)",
+            "Сенсорный экран включён: касайтесь экрана машины пальцами (Windows 7+, Linux; XP — как мышь)",
+            "Сенсорний екран увімкнено: торкайтеся екрана машини пальцями (Windows 7+, Linux; XP — як миша)")
+            else T.t("Touch screen off: touchpad again", "Сенсорный экран выключен: снова тачпад", "Сенсорний екран вимкнено: знову тачпад"), Toast.LENGTH_LONG).show()
     }
 
     override fun onDestroy() {
+        CoreFilePicker.choose = null
         ui.removeCallbacks(tick)
         // дождаться начатого снимка (сворачивание и сразу закрытие): иначе машину остановят посреди записи
         suspendQueue.shutdown()
         try { suspendQueue.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS) } catch (_: InterruptedException) {}
+        usbPass.stop()
         NativeBridge.stop()
+        usbDisk.close()
         EmulatorService.stop(this)
         Global.runningVmDir = null
         fds.forEach { try { it.close() } catch (_: Exception) {} }

@@ -5,6 +5,7 @@
 #endif
 
 #include "PcGuiFont.h"
+#include "PcGuiText.h"
 #include "PcFont.h"
 #include "Lang.h"
 
@@ -187,14 +188,20 @@ static std::string Shown(const std::string& text)
         return text;
     }
 
-    const char* translated = Lang::Tr(text.c_str());
+    std::string translated = Lang::TrText(text);
 
-    return translated == text.c_str() ? text : Lang::ToScreen(translated);
+    return translated == text ? text : Lang::ToScreen(translated);
 }
 
 
 int PcGuiFont::Width(const std::string& source, Style style)
 {
+    if (auto mask = PcGuiText::Get(source, style))
+    {
+        if (style != Style::Mono) return mask->advance;
+        std::string text = PcGuiText::Utf8(source);
+        return 8 * (int)std::count_if(text.begin(), text.end(), [](char c) { return ((uint8_t)c & 0xC0) != 0x80; });
+    }
     Atlas& atlas = Get(style);
     std::string text = Shown(source);
 
@@ -220,6 +227,37 @@ int PcGuiFont::Draw(uint32_t* fb, int pitch, int clipW, int clipH, int x, int y,
 int PcGuiFont::DrawClipped(uint32_t* fb, int pitch, int clipW, int clipH, int clipX, int clipY, int clipRectW, int clipRectH,
     int x, int y, const std::string& source, uint32_t color, Style style)
 {
+    if (auto mask = PcGuiText::Get(source, style))
+    {
+        auto blit = [&](const PcGuiText::Mask& glyph, int origin)
+        {
+            for (int gy = 0; gy < glyph.height; gy++)
+            {
+                int py = y + gy;
+                if (py < std::max(0, clipY) || py >= std::min(clipH, clipY + clipRectH)) continue;
+                for (int gx = 0; gx < glyph.width; gx++)
+                {
+                    int px = origin + gx - 4;
+                    if (px < std::max(0, clipX) || px >= std::min(clipW, clipX + clipRectW)) continue;
+                    int alpha = glyph.alpha[(size_t)gy * glyph.width + gx];
+                    if (alpha) { auto& pixel = fb[(size_t)py * pitch + px]; pixel = Mix(pixel, color, alpha); }
+                }
+            }
+        };
+        if (style != Style::Mono) { blit(*mask, x); return mask->advance; }
+        // Сетка блокнота и консоли остаётся 8 пикселей; сглаживаются сами буквы.
+        std::string text = PcGuiText::Utf8(source);
+        PcGuiText::Utf8Scope plain;
+        int cells = 0;
+        for (size_t i = 0; i < text.size();)
+        {
+            size_t start = i++;
+            while (i < text.size() && ((uint8_t)text[i] & 0xC0) == 0x80) i++;
+            if (auto glyph = PcGuiText::Get(text.substr(start, i - start), style)) blit(*glyph, x + cells * 8);
+            cells++;
+        }
+        return cells * 8;
+    }
     Atlas& atlas = Get(style);
     std::string text = Shown(source);
 

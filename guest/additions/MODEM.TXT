@@ -1,0 +1,21 @@
+Dimobox Virtual Modem / COM2 / Windows 95, 98, 98 SE, Me
+
+1. Shut down the guest. Enable User/NAT and Modem COM2 (PPP).
+   The modem replaces the virtual Ethernet card while selected.
+2. Install Dial-Up Networking and TCP/IP from your own Windows CD.
+   In Control Panel / Modems add a Standard 33600 bps Modem manually.
+   Port COM2, I/O 02F8, IRQ 3. Use a port speed up to 115200.
+3. Create a dial-up connection. Number 555. Turn off area code,
+   country code and outside line prefixes. No real telephone is used.
+4. Choose PPP, TCP/IP only, automatic IP address and DNS.
+   Leave credentials blank if possible, otherwise use dummy values.
+   No account or real password is needed. A SIM is not used.
+5. Connect. Expected guest IP 10.0.2.15, peer 10.0.2.2, DNS 10.0.2.3.
+   Test name resolution before blaming the modem for an old browser's
+   inability to use a current HTTPS site.
+6. If NO CARRIER is shown, check NAT, the exact number and the port.
+   After restoring a saved machine reconnect the modem.
+   COM1 is reserved for the serial console.
+
+Russian instructions are in LEGACY\README.TXT (Windows-1251).
+

@@ -9,6 +9,7 @@
 #include <filesystem>
 #if defined(__ANDROID__)
 #include <fcntl.h>
+#include <sys/resource.h>
 #include <thread>
 #include <unistd.h>
 #endif
@@ -35,6 +36,7 @@ namespace
 
     const bool gDiskStat = EnvIsOne("DIMOBOX_DISKSTAT");
     const bool gDdiNoCache = EnvIsOne("DIMOBOX_DDI_NOCACHE");
+    const bool gDdiLegacyCache = EnvIsOne("DIMOBOX_DDI_LEGACYCACHE");
 
     using IoClock = std::chrono::steady_clock;
 
@@ -135,9 +137,9 @@ namespace
 
     uint64_t FileSize(FILE* f)
     {
-        _fseeki64(f, 0, SEEK_END);
-
-        return (uint64_t)_ftelli64(f);
+        if (_fseeki64(f, 0, SEEK_END) != 0) return 0;
+        long long size = _ftelli64(f);
+        return size < 0 ? 0 : (uint64_t)size;
     }
 
 }
@@ -291,6 +293,28 @@ bool PcDisk::Open(const std::string& imagePath, bool isFloppy)
     }
 
     return true;
+}
+
+
+bool PcDisk::OpenVirtual(std::unique_ptr<PcImageFormat> virtualImage, const std::string& name)
+{
+    Close();
+
+    if (!virtualImage)
+    {
+        return false;
+    }
+
+    image = std::move(virtualImage);
+    path = name;
+    floppy = false;
+    baseOffset = 0;
+    format = Format::Other;
+    overlay.clear();
+    volatileWrites = false;
+    readOnly = image->readOnly;
+    SetGeometry(image->Size());
+    return sectors > 0;
 }
 
 
@@ -469,8 +493,16 @@ void PcDisk::BootMapStart()
         if (count)
         {
             std::string p = path;
-            std::thread([p, old]()
+            // Подсказка ядру (posix_fadvise WILLNEED) вместо чтения в буфер: раньше pread копировал каждый мегабайт к нам —
+            // при образе уже в кэше это пустая работа на тех же больших ядрах, где идут процессоры гостя (профиль
+            // загрузки Win10: ~7% всего времени в ядре Linux). Соседние мегабайты — одним вызовом, поток с низким
+            // приоритетом. Старое поведение: DIMOBOX_BOOTMAPREAD=1
+            const bool readCopy = getenv("DIMOBOX_BOOTMAPREAD") != nullptr;
+
+            std::thread([p, old, readCopy]()
             {
+                setpriority(PRIO_PROCESS, 0, 10);
+
                 int fd = open(p.c_str(), O_RDONLY);
 
                 if (fd < 0)
@@ -478,14 +510,31 @@ void PcDisk::BootMapStart()
                     return;
                 }
 
-                std::vector<char> buf(1u << 20);
+                std::vector<char> buf(readCopy ? (1u << 20) : 0);
+                const size_t total = old.size() * 64;
 
-                for (size_t i = 0; i < old.size() * 64; i++)
+                for (size_t i = 0; i < total; i++)
                 {
-                    if ((old[i >> 6] >> (i & 63)) & 1)
+                    if (!((old[i >> 6] >> (i & 63)) & 1))
+                    {
+                        continue;
+                    }
+
+                    if (readCopy)
                     {
                         if (pread(fd, buf.data(), buf.size(), (off_t)((uint64_t)i << 20)) <= 0) break;
+                        continue;
                     }
+
+                    size_t end = i + 1;
+
+                    while (end < total && ((old[end >> 6] >> (end & 63)) & 1))
+                    {
+                        end++;
+                    }
+
+                    posix_fadvise(fd, (off_t)((uint64_t)i << 20), (off_t)((uint64_t)(end - i) << 20), POSIX_FADV_WILLNEED);
+                    i = end - 1;
                 }
 
                 close(fd);
@@ -604,7 +653,7 @@ bool PcDisk::Read(uint64_t lba, uint32_t count, uint8_t* buffer)
 
     reads++;
 
-    if (!file || lba + count > sectors)
+    if (!IsOpen() || lba + count > sectors)
     {
         return false;
     }
@@ -646,26 +695,32 @@ bool PcDisk::Read(uint64_t lba, uint32_t count, uint8_t* buffer)
 
     uint32_t perBlock = blockSize / 512;
 
-    for (uint32_t i = 0; i < count; i++)
+    // соседние секторы одного блока — одним чтением (раньше fseek+fread на каждые 512 байт: загрузка XP/Win7 с VHD
+    // читает десятки тысяч секторов в секунду, и всё это в потоке процессора гостя)
+    for (uint32_t i = 0; i < count; )
     {
         uint64_t s = lba + i;
         uint32_t block = (uint32_t)(s / perBlock);
         uint32_t index = (uint32_t)(s % perBlock);
+        uint32_t run = std::min<uint32_t>(count - i, perBlock - index);
 
         uint8_t* out = buffer + (size_t)i * 512;
 
         if (block >= bat.size() || bat[block] == 0xFFFFFFFF)
         {
-            std::memset(out, 0, 512);
+            std::memset(out, 0, (size_t)run * 512);
+            i += run;
             continue;
         }
 
         uint64_t offset = (uint64_t)bat[block] * 512 + bitmapBytes + (uint64_t)index * 512;
 
-        if (!ReadRaw(offset, out, 512))
+        if (!ReadRaw(offset, out, (size_t)run * 512))
         {
             return false;
         }
+
+        i += run;
     }
 
     return true;
@@ -676,7 +731,7 @@ bool PcDisk::Write(uint64_t lba, uint32_t count, const uint8_t* buffer)
 {
     writes++;
 
-    if (!file || readOnly || lba + count > sectors)
+    if (!IsOpen() || readOnly || lba + count > sectors)
     {
         return false;
     }
@@ -740,12 +795,16 @@ bool PcDisk::Write(uint64_t lba, uint32_t count, const uint8_t* buffer)
             }
         }
 
+        // блок уже есть: остаток команды в этом блоке — одной записью
+        uint32_t run = std::min<uint32_t>(count - i, perBlock - index);
         uint64_t offset = (uint64_t)bat[block] * 512 + bitmapBytes + (uint64_t)index * 512;
 
-        if (!WriteRaw(offset, buffer + (size_t)i * 512, 512))
+        if (!WriteRaw(offset, buffer + (size_t)i * 512, (size_t)run * 512))
         {
             return false;
         }
+
+        i += run - 1;
     }
 
     return true;
@@ -901,13 +960,16 @@ bool PcDisk::OpenDdi()
 
     ddiTable.resize(entries);
 
-    // DDI хранит диск блоками; держим несколько последних блоков, чтобы
-    // секторные чтения XP не делали отдельный seek/read при переключении
-    // между соседними участками диска. Общий лимит кэша — 8 МБ.
+    // Кэшируем окна по 64 КиБ, а не целые блоки DDI (обычно 1 МиБ): при
+    // случайных чтениях загрузчика не тянем мегабайт ради одного сектора.
+    // 4-канальный кэш: до 8 МиБ RAM, сравнение только четырёх меток.
+    // DIMOBOX_DDI_LEGACYCACHE=1 — старый алгоритм для сравнения.
     if (!gDdiNoCache && ddiBlock <= 8u * 1024 * 1024)
     {
-        size_t slots = std::min<size_t>(8, (8u * 1024 * 1024) / ddiBlock);
-        ddiReadCache.resize((size_t)ddiBlock * slots);
+        ddiCacheBlock = gDdiLegacyCache ? ddiBlock : std::min<uint32_t>(ddiBlock, 64u * 1024);
+        size_t slots = std::min<size_t>(gDdiLegacyCache ? 8 : 128, (8u * 1024 * 1024) / ddiCacheBlock);
+        ddiCacheWays = gDdiLegacyCache ? (uint32_t)slots : 4;
+        ddiReadCache.resize((size_t)ddiCacheBlock * slots);
         ddiCacheTags.assign(slots, UINT64_MAX);
         ddiCacheUse.assign(slots, 0);
     }
@@ -928,6 +990,11 @@ bool PcDisk::OpenDdi()
 bool PcDisk::DdiAccess(uint64_t lba, uint32_t count, uint8_t* read, const uint8_t* write)
 {
     uint32_t perBlock = ddiBlock / 512;
+    auto cacheFirst = [&](uint64_t tag) -> size_t
+    {
+        const uint64_t hash = tag ^ (tag >> 5) ^ (tag >> 10);
+        return (size_t)(hash % (ddiCacheTags.size() / ddiCacheWays)) * ddiCacheWays;
+    };
 
     while (count > 0)
     {
@@ -938,6 +1005,39 @@ bool PcDisk::DdiAccess(uint64_t lba, uint32_t count, uint8_t* read, const uint8_
         if (block >= ddiTable.size())
         {
             return false;
+        }
+
+        // Крупное последовательное чтение — сразу в выходной буфер: не дробим его
+        // на окна и не вытесняем кэш мелких случайных запросов.
+        if (read && !gDdiLegacyCache && ddiCacheBlock && run >= 2 * (ddiCacheBlock / 512) && ddiTable[block])
+        {
+            const size_t bytes = (size_t)run * 512;
+            if (!ReadRaw(ddiTable[block] + (uint64_t)index * 512, read, bytes)) return false;
+            if (gDiskStat) gDdiBypass.fetch_add(1, std::memory_order_relaxed);
+            read += bytes;
+            lba += run;
+            count -= run;
+            continue;
+        }
+
+        // Только мелкое чтение делим на окна. Запись остаётся цельной, а ниже
+        // обновляются все пересекающиеся строки кэша.
+        uint64_t tag = 0;
+        uint32_t cacheOffset = 0;
+        uint32_t cacheBase = 0;
+        size_t first = 0, endSlot = 0;
+
+        if (!ddiReadCache.empty())
+        {
+            const uint32_t perCache = ddiCacheBlock / 512;
+            const uint32_t chunk = index / perCache;
+            cacheOffset = (index % perCache) * 512;
+            cacheBase = chunk * ddiCacheBlock;
+            if (read) run = std::min(run, perCache - index % perCache);
+            tag = block * ((ddiBlock - 1) / ddiCacheBlock + 1) + chunk;
+            // Перемешиваем номер окна: шаг в целый блок не должен попадать в один набор.
+            first = cacheFirst(tag);
+            endSlot = first + ddiCacheWays;
         }
 
         size_t bytes = (size_t)run * 512;
@@ -962,11 +1062,11 @@ bool PcDisk::DdiAccess(uint64_t lba, uint32_t count, uint8_t* read, const uint8_
             }
             else
             {
-                size_t slot = 0;
+                size_t slot = first;
 
-                for (; slot < ddiCacheTags.size(); slot++)
+                for (; slot < endSlot; slot++)
                 {
-                    if (ddiCacheTags[slot] == block)
+                    if (ddiCacheTags[slot] == tag)
                     {
                         break;
                     }
@@ -974,15 +1074,15 @@ bool PcDisk::DdiAccess(uint64_t lba, uint32_t count, uint8_t* read, const uint8_
 
                 if (gDiskStat)
                 {
-                    auto& counter = slot == ddiCacheTags.size() ? gDdiMisses : gDdiHits;
+                    auto& counter = slot == endSlot ? gDdiMisses : gDdiHits;
                     counter.fetch_add(1, std::memory_order_relaxed);
                 }
 
-                if (slot == ddiCacheTags.size())
+                if (slot == endSlot)
                 {
-                    slot = 0;
+                    slot = first;
 
-                    for (size_t i = 1; i < ddiCacheUse.size(); i++)
+                    for (size_t i = first + 1; i < endSlot; i++)
                     {
                         if (ddiCacheUse[i] < ddiCacheUse[slot])
                         {
@@ -990,18 +1090,20 @@ bool PcDisk::DdiAccess(uint64_t lba, uint32_t count, uint8_t* read, const uint8_
                         }
                     }
 
-                    uint8_t* cache = ddiReadCache.data() + slot * (size_t)ddiBlock;
+                    uint8_t* cache = ddiReadCache.data() + slot * (size_t)ddiCacheBlock;
+                    // Короткое чтение не должно оставить старую метку над частично заменёнными данными.
+                    ddiCacheTags[slot] = UINT64_MAX;
 
-                    if (!ReadRaw(ddiTable[block], cache, ddiBlock))
+                    if (!ReadRaw(ddiTable[block] + cacheBase, cache, std::min(ddiCacheBlock, ddiBlock - cacheBase)))
                     {
                         return false;
                     }
 
-                    ddiCacheTags[slot] = block;
+                    ddiCacheTags[slot] = tag;
                 }
 
                 ddiCacheUse[slot] = ++ddiCacheClock;
-                std::memcpy(read, ddiReadCache.data() + slot * (size_t)ddiBlock + (size_t)index * 512, bytes);
+                std::memcpy(read, ddiReadCache.data() + slot * (size_t)ddiCacheBlock + cacheOffset, bytes);
             }
 
             read += bytes;
@@ -1053,14 +1155,26 @@ bool PcDisk::DdiAccess(uint64_t lba, uint32_t count, uint8_t* read, const uint8_
 
             if (!ddiReadCache.empty())
             {
-                for (size_t slot = 0; slot < ddiCacheTags.size(); slot++)
+                const uint32_t start = index * 512;
+                uint32_t at = start;
+                const uint32_t stop = start + (uint32_t)bytes;
+                const uint64_t chunks = (ddiBlock - 1) / ddiCacheBlock + 1;
+                while (at < stop)
                 {
-                    if (ddiCacheTags[slot] == block)
+                    const uint32_t offset = at % ddiCacheBlock;
+                    const uint32_t n = std::min(stop - at, ddiCacheBlock - offset);
+                    const uint64_t writeTag = block * chunks + at / ddiCacheBlock;
+                    const size_t writeFirst = cacheFirst(writeTag);
+                    for (size_t slot = writeFirst; slot < writeFirst + ddiCacheWays; slot++)
                     {
-                        std::memcpy(ddiReadCache.data() + slot * (size_t)ddiBlock + (size_t)index * 512, write, bytes);
-                        ddiCacheUse[slot] = ++ddiCacheClock;
-                        break;
+                        if (ddiCacheTags[slot] == writeTag)
+                        {
+                            std::memcpy(ddiReadCache.data() + slot * (size_t)ddiCacheBlock + offset, write + at - start, n);
+                            ddiCacheUse[slot] = ++ddiCacheClock;
+                            break;
+                        }
                     }
+                    at += n;
                 }
             }
 

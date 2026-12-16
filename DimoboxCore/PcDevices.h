@@ -395,6 +395,7 @@ public:
         : m(machine), base(basePort), control(controlPort), irq(irqLine) {}
 
     void Reset();
+    void SnapshotOther(PcState& s);
 
     void Attach(int unit, PcDisk* disk);
 
@@ -473,6 +474,18 @@ private:
     };
 
     Unit unit[2];
+
+    // Устройства на шлейфе видят одни и те же записи в порты, но возвращают каждый
+    // свои результаты команд. Здесь храним регистры невыбранного устройства.
+    struct TaskFile
+    {
+        uint8_t count = 1, sector = 1, cylLow = 0, cylHigh = 0;
+        uint8_t status = 0x50, error = 1;
+        uint8_t hobCount = 0, hobSector = 0, hobCylLow = 0, hobCylHigh = 0;
+    } other;
+
+    void ResetTaskFile(int index);
+    void Select(uint8_t value);
 
     uint8_t feature = 0;
     uint8_t count = 1;

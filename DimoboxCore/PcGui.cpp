@@ -3,6 +3,7 @@
 #include "PcShell.h"
 #include "PcFont.h"
 #include "PcGuiFont.h"
+#include "PcGuiText.h"
 #include "SoundDevice.h"
 
 #include <algorithm>
@@ -70,7 +71,7 @@ namespace
     {
         std::string up = Upper(name);
 
-        return up.size() > 4 && (up.substr(up.size() - 4) == ".COM" || up.substr(up.size() - 4) == ".EXE");
+        return up.size() > 4 && (up.substr(up.size() - 4) == ".COM" || up.substr(up.size() - 4) == ".EXE" || (up.size() > 5 && up.substr(up.size() - 5) == ".DAPP"));
     }
 
     // стрелка курсора: 1 — чёрный контур, 2 — белая заливка
@@ -327,6 +328,7 @@ namespace
                 { "PCI 00.0", "Intel 440FX host bridge (8086:1237)" },
                 { "PCI 01.0", "Intel PIIX3 ISA bridge, PIIX4 IDE and ACPI PM" },
                 { "PCI 02-04", std::string("VGA Bochs") + (m.pci.ahci ? ", SATA AHCI" : "") + (m.config.network ? ", NE2000 (NAT)" : "") },
+                { "Network", m.net.nat.Error().empty() ? (m.config.network ? m.config.networkMode : "none") : m.net.nat.Error() },
                 { "ACPI", m.config.acpi ? "ACPI 2.0, APIC + I/O APIC, HPET" : "off (HPET still present)" },
                 { "Sound", m.config.sound ? "Sound Blaster 16 + AdLib OPL2" : "PC speaker" },
                 { "Disk C:", m.hdd[0].IsOpen() ? std::to_string(m.hdd[0].sectors / 2048) + " MB" : "none" },
@@ -357,7 +359,7 @@ PcCoreGui::PcCoreGui(PcGuiHost& guiHost)
 }
 
 
-PcCoreGui::~PcCoreGui() = default;
+PcCoreGui::~PcCoreGui() { StopStore(); }
 
 
 
@@ -764,12 +766,27 @@ void PcCoreGui::DrawPane(int index)
         int ix = x + 6;
         int iy = y + 3;
 
-        if (e.directory)
+        std::string upName = Upper(e.name);
+
+        if (e.directory && e.name != "..")
+        {
+            DrawIcon((int)IconKind::Folder, ix - 1, iy - 2, 17);
+        }
+        else if (e.directory)
         {
             // папка: язычок и корпус с градиентом
             Fill(ix, iy, 6, 3, 0xD9A63A);
             Gradient(ix, iy + 2, 15, 11, 0xFFD877, 0xF0B43C);
             Fill(ix, iy + 12, 15, 1, 0xC48A1E);
+        }
+        else if (upName.size() > 5 && upName.substr(upName.size() - 5) == ".DAPP")
+        {
+            // приложение Dimobox Core: свой значок (icon.bmp, «-- icon:» или по имени)
+            DrawDappIcon(p.drive, FullPath(index, e.name), ix - 1, iy - 2, 17);
+        }
+        else if (upName.size() > 4 && upName.substr(upName.size() - 4) == ".ISO")
+        {
+            DrawIcon((int)IconKind::Disc, ix - 1, iy - 2, 17);
         }
         else if (IsProgram(e.name))
         {
@@ -943,6 +960,7 @@ void PcCoreGui::DrawDialog()
 
 void PcCoreGui::Draw()
 {
+    PcGuiText::SetFamily(fontFamily);
     size_t pixels = (size_t)width * height;
 
     if (backBuffer.size() != pixels)
@@ -1188,6 +1206,10 @@ void PcCoreGui::Load(int index)
     Pane& p = panes[index];
 
     p.entries.clear();
+
+    // файлы могли поменяться: значки .dapp и список приложений перечитать
+    dappIcons.clear();
+    installedScanMs = 0;
 
     PcVolume* volume = VolumeOf(p.drive);
 
@@ -1902,6 +1924,13 @@ void PcCoreGui::Execute(int command)
 
         std::string full = std::string(1, p.drive) + ":" + FullPath(active, p.entries[p.selected].name);
 
+        std::string appName = Upper(p.entries[p.selected].name);
+        if (appName.size() > 5 && appName.substr(appName.size() - 5) == ".DAPP")
+        {
+            OpenExternal(p.drive, FullPath(active, p.entries[p.selected].name));
+            return;
+        }
+
         host.MouseOn(false);
 
         if (!host.RunProgram(full))
@@ -2325,10 +2354,12 @@ void PcCoreGui::Tick()
 
         dirty = true;
 
-        // колесо: окно браузера под указателем листает страницу
-        if (ev.wheel && WindowAt(mouseX, mouseY) == (int)App::Browser)
+        // Колесо прокручивает верхнее окно под указателем.
+        if (ev.wheel && !startOpen && !contextOpen && dialog == Dialog::None)
         {
-            BrowserWheel(ev.wheel);
+            const int window = WindowAt(mouseX, mouseY);
+            if (window == (int)App::Browser) BrowserWheel(ev.wheel);
+            else if (window == (int)App::Store) StoreWheel(ev.wheel);
         }
 
         // ползунок полосы прокрутки браузера: перетаскивание с зажатой левой кнопкой

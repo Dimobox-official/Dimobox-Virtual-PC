@@ -6,6 +6,10 @@
 #include <unistd.h>
 #include <sys/wait.h>
 #endif
+#if defined(__ANDROID__) || defined(__linux__)
+#include <sys/mman.h>
+#endif
+#include <atomic>
 
 #include "PcCpu.h"
 #include "PcMachine.h"
@@ -16,7 +20,12 @@
 #include <cstdio>
 #include <cstring>
 #include <unordered_map>
+#include <mutex>
 #include <vector>
+
+#if defined(__linux__) || defined(__ANDROID__)
+#include <sys/auxv.h>
+#endif
 
 
 // ============================================================
@@ -35,6 +44,24 @@
 
 namespace
 {
+    // Один бит на байт кода. Помечаем целые слова сразу: при холодной
+    // загрузке ОС компилируются сотни тысяч блоков на каждом процессоре.
+    void MarkCode(std::array<uint64_t, 64>& mask, uint32_t from, uint32_t end)
+    {
+        if (from >= end) return;
+        const uint32_t first = from >> 6, last = (end - 1) >> 6;
+        const uint64_t lo = ~uint64_t(0) << (from & 63);
+        const uint64_t hi = ~uint64_t(0) >> (63 - ((end - 1) & 63));
+        if (first == last)
+        {
+            mask[first] |= lo & hi;
+            return;
+        }
+        mask[first] |= lo;
+        std::fill(mask.begin() + first + 1, mask.begin() + last, ~uint64_t(0));
+        mask[last] |= hi;
+    }
+
     // блок привязан к физическому адресу, смещению в CS, базе CS и режиму (разрядность CS и SS, PE, V86)
     uint64_t gOpWords[512] = {};
     uint64_t gOpCount[512] = {};
@@ -180,7 +207,8 @@ struct PcCpu::JitState
     // used не должен попасть в островок
     void SkipIsland()
     {
-        if (islandStride && used >= islandStride && used % islandStride < islandBytes)
+        // островок есть и в самом начале буфера: у второго процессора (SMP) свой буфер далеко от общих подпрограмм
+        if (islandStride && used % islandStride < islandBytes)
         {
             used = used / islandStride * islandStride + islandBytes;
         }
@@ -321,6 +349,9 @@ struct PcCpu::JitState
 };
 
 
+// уровень перевода 16-битного и сегментного кода на ARM64 (определение и смысл — у PcCpu::JitRun)
+extern const int gJitSegLevel;
+
 namespace
 {
     const uint32_t Arith = 0x8D5;      // CF PF AF ZF SF OF
@@ -334,6 +365,12 @@ namespace
     const uint32_t SigV86 = 8;
     const uint32_t SigFlat = 16;    // защищённый режим, ES SS DS — база 0, предел 4 ГБ: адреса без проверок сегмента
     const uint32_t SigLong = 32;    // 64-битный режим (только ARM64): ключ — ripHigh вместо базы CS
+    const uint32_t SigCompat = 64;  // режим совместимости long mode (32-битный код WOW64, только ARM64): плоский 32-битный
+                                    // генератор, но свои блоки и пользовательская эпоха (CR3 в long mode гасит только её)
+    const uint32_t SigFlat32 = SigCode32 | SigStack32 | SigProtected | SigFlat;
+
+    // плоский 32-битный блок: обычный или в режиме совместимости
+    inline bool IsFlat32(uint32_t sig) { return (sig & ~SigCompat) == SigFlat32; }
 
     // сцепленные блоки входят сразу за прологом
 #if defined(__aarch64__)
@@ -489,6 +526,19 @@ namespace
     uint32_t Decode(const uint8_t* p, Operand& o, int& regField, bool ad16)
     {
         return ad16 ? Decode16(p, o, regField) : Decode32(p, o, regField);
+    }
+
+
+    // ARM64: какие не плоские режимы переводит JitCompileSeg (PcJitA64Seg.inc). gJitSegLevel: 0 — никакие,
+    // 1 — защищённый режим (16-битный код и стек, сегменты с базой: загрузчик Windows), 2 — ещё реальный режим и V86
+    bool JitSegSig(uint32_t sig)
+    {
+        if ((sig & SigLong) || sig == (SigCode32 | SigStack32 | SigProtected | SigFlat) || gJitSegLevel <= 0)
+        {
+            return false;
+        }
+
+        return ((sig & SigProtected) && !(sig & SigV86)) || gJitSegLevel >= 2;
     }
 
 
@@ -1170,7 +1220,7 @@ namespace
             Bytes({ 0x41, 0x89, 0xD1 });                 // mov r9d, edx
             Bytes({ 0x41, 0xC1, 0xE9, 0x0C });           // shr r9d, 12
             Bytes({ 0x45, 0x89, 0xCA });                 // mov r10d, r9d
-            Bytes({ 0x41, 0x81, 0xE2 }); Dword(511);     // and r10d, 511
+            Bytes({ 0x41, 0x81, 0xE2 }); Dword((uint32_t)(PcCpu::HostPages - 1));     // and r10d, HostPages - 1
             Bytes({ 0x41, 0xC1, 0xE2, 0x04 });           // shl r10d, 4
             Bytes({ 0x41, 0xFF, 0xC1 });                 // inc r9d: тег = страница + 1
             Mem({ 0x83 }, 7, cplOff); Byte(3);           // cmp dword [cpl], 3
@@ -1530,7 +1580,7 @@ uint32_t PC_JITABI PcCpu::JitSlowStore(PcCpu* c)
         // запись в устройство могла открыть прерывание (LAPIC: TPR, EOI, ICR — самопрерывание APC/DPC при понижении IRQL
         // в 32-битной Windows): оно обязано сработать сразу. Иначе цепочка блоков успевает выйти из функции, и APC
         // пишет в уже свободный стек, поверх кадра прерывания (Windows XP: BSOD 0xA на ядре)
-        if ((c->eflags & FlagIF) && c->m.IrqPending()) c->JitRequestStop();
+        if ((c->eflags & FlagIF) && c->m.IrqPending(c->cpuIndex)) c->JitRequestStop();
 
         return 0;
     }
@@ -1542,14 +1592,161 @@ uint32_t PC_JITABI PcCpu::JitSlowStore(PcCpu* c)
 }
 
 
+// Цикл обнуления страниц 64-битной Windows (KeZeroPages и соседняя функция в ntoskrnl):
+//     movntdq/movaps [rcx+0..30h], xmm0; add rcx, rax (= 80h); ... [rcx-40h..-10h]; dec rdx; jnz
+// Блок, начинающийся с этого цикла (PcJitA64Long.inc), сначала зовёт эту функцию: она проходит итерации разом.
+// Целые страницы нулями — madvise(MADV_DONTNEED): страница хоста отдаётся ядру Linux и читается нулями. Иначе Windows 8–11
+// при загрузке заполняет нулями всю память гостя (2 ГБ), процесс эмулятора распухает и телефон с 4 ГБ уходит в подкачку
+// (на RMX3151: 2,2 ГБ в zram, скорость на 10 с падает в 3–5 раз). Остальное — memset.
+// Возврат: 1 — цикл закончен (RCX, RDX, флаги как после последнего DEC; RIP — за JNZ), 0 — продолжить обычное тело цикла
+// (RCX/RDX уже сдвинуты на пройденные итерации; осталась хотя бы одна). Страница, которую нельзя взять без ошибки
+// (нет в таблицах, MMIO, страница с кодом JIT), выравнивание, CR0.EM/TS — тоже 0: всё сделает обычный перевод.
+// Отладка: DIMOBOX_NOZEROLOOP=1 — не распознавать цикл; DIMOBOX_NOZERODROP=1 — без madvise (только memset)
+std::atomic<uint64_t> gZeroLoopDropped{ 0 }, gZeroLoopWritten{ 0 };
+
+uint32_t PC_JITABI PcCpu::JitZeroLoop(PcCpu* c)
+{
+    uint64_t rcx = c->g[ECX], rdx = c->g[EDX];
+
+    if (c->g[EAX] != 0x80 || rdx == 0 || (rcx & 0x7F) || (c->cr0 & 0xC) || (c->eflags & FlagTF))
+    {
+        return 0;
+    }
+
+    const Xmm& x = c->xmm[0];
+    const bool zero = x.q[0] == 0 && x.q[1] == 0;
+
+#if defined(__ANDROID__) || defined(__linux__)
+    static const bool noDrop = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_NOZERODROP"); bool r = v != nullptr; free(v); return r; }();
+    static const bool page4k = sysconf(_SC_PAGESIZE) == 4096;
+    const bool drop = zero && page4k && !noDrop;
+#else
+    const bool drop = false;
+#endif
+
+    uint8_t* runStart = nullptr;     // подряд идущие страницы хоста для одного madvise
+    size_t runBytes = 0;
+
+    auto flush = [&]()
+    {
+#if defined(__ANDROID__) || defined(__linux__)
+        if (runBytes) madvise(runStart, runBytes, MADV_DONTNEED);
+#endif
+        runStart = nullptr;
+        runBytes = 0;
+    };
+
+    // за один вызов — не больше 4 МБ: прерывания и бюджет блока ждут недолго
+    uint64_t left = 4u << 20;
+    uint64_t dropped = 0, written = 0;
+
+    while (rdx != 0 && left >= 128)
+    {
+        uint8_t* h = c->Host64(c->write64, rcx);
+
+        if (!h)
+        {
+            // страница не в кэше записи: пробный обход таблиц (без #PF и исключения C++), затем снова кэш
+            const bool savedProbe = c->probeFault;
+            c->walkProbe = true;
+            c->walkFailed = false;
+            uint64_t phys = 0;
+
+            try
+            {
+                phys = c->Translate64(rcx, true, c->cpl == 3);
+            }
+            catch (...)
+            {
+                c->walkFailed = true;
+            }
+
+            c->walkProbe = false;
+            const bool failed = c->walkFailed;
+            c->walkFailed = false;
+            c->probeFault = savedProbe;
+
+            if (failed)
+            {
+                break;
+            }
+
+            c->Cache64(rcx, phys, true);
+            h = c->Host64(c->write64, rcx);
+
+            if (!h)
+            {
+                break;      // MMIO, страница с кодом JIT и т. п. — обычным путём
+            }
+        }
+
+        const bool inRam = h >= c->m.ram && h + 128 <= c->m.ram + c->m.TotalRam();
+
+        if (!inRam)
+        {
+            break;
+        }
+
+        if ((rcx & 0xFFF) == 0 && rdx >= 32 && left >= 4096)
+        {
+            // целая страница
+            if (drop)
+            {
+                if (runStart && runStart + runBytes == h) runBytes += 4096;
+                else { flush(); runStart = h; runBytes = 4096; }
+                dropped++;
+            }
+            else
+            {
+                if (zero) std::memset(h, 0, 4096);
+                else for (int i = 0; i < 256; i++) std::memcpy(h + i * 16, x.b, 16);
+                written++;
+            }
+
+            rcx += 4096;
+            rdx -= 32;
+            left -= 4096;
+            continue;
+        }
+
+        flush();
+
+        if (zero) std::memset(h, 0, 128);
+        else for (int i = 0; i < 8; i++) std::memcpy(h + i * 16, x.b, 16);
+
+        rcx += 128;
+        rdx -= 1;
+        left -= 128;
+    }
+
+    flush();
+
+    if (dropped) gZeroLoopDropped.fetch_add(dropped, std::memory_order_relaxed);
+    if (written) gZeroLoopWritten.fetch_add(written, std::memory_order_relaxed);
+
+    c->g[ECX] = rcx;
+    c->g[EDX] = rdx;
+
+    if (rdx != 0)
+    {
+        return 0;
+    }
+
+    // последний DEC: 1 -> 0 — ZF и PF, SF/OF/AF сброшены, CF не меняется
+    c->eflags = (c->eflags & ~(FlagSF | FlagOF | FlagAF)) | FlagZF | FlagPF;
+    return 1;
+}
+
+
 uint32_t PC_JITABI PcCpu::JitCr8Lowered(PcCpu* c)
 {
     // TPR записан напрямую из JIT: пересчитать pending (иначе запрос в IRR, например IRQ14 диска, так и не
     // доставится после KeLowerIrql — зависание Win10 на логотипе); при понижении и запросе в IRR — выйти из
     // цепочки блоков (как интерпретатор)
-    c->m.lapic.TprChanged();
+    PcMachine::DevLock lock(c->m);
+    c->lapic->TprChanged();
 
-    if (c->m.lapic.Requested())
+    if (c->lapic->Requested())
     {
         c->JitRequestStop();
     }
@@ -1811,10 +2008,14 @@ uint32_t PC_JITABI PcCpu::JitStep(PcCpu* c)
 
     try
     {
+        if (c->smpLive) std::atomic_thread_fence(std::memory_order_seq_cst);
+
         c->Execute();
 
+        if (c->smpLive) std::atomic_thread_fence(std::memory_order_seq_cst);
+
         // команда открыла прерывание (STI, POPF, OUT в контроллер, запись в LAPIC) — выйти из цепочки блоков, как интерпретатор
-        if ((c->eflags & FlagIF) && c->m.IrqPending()) c->JitRequestStop();
+        if ((c->eflags & FlagIF) && c->m.IrqPending(c->cpuIndex)) c->JitRequestStop();
 
         return c->eip == c->startEip ? 2 : 0;
     }
@@ -1870,7 +2071,7 @@ void PcCpu::JitForgetFast(uint32_t lin)
 void PcCpu::JitFlush()
 {
     jitEpoch++;
-    jitUserEpoch++;
+    ForgetUserEpochs();
     jitFlushes++;
 
     if (jit)
@@ -1888,11 +2089,16 @@ void PcCpu::JitFlush()
         JitRequestStop();
     }
 
-    for (uint8_t& c : jitCode)
+    for (size_t page = 0; page < jitCode.size(); page++)
     {
-        if (c == 1)
+        if (jitCode[page] == 1)
         {
-            c = 0;
+            jitCode[page] = 0;
+
+            if (smp)
+            {
+                m.SmpCodePage(cpuIndex, (uint32_t)page, false);
+            }
         }
     }
 }
@@ -1901,8 +2107,14 @@ void PcCpu::JitFlush()
 void PcCpu::JitInvalidatePage(uint32_t page)
 {
     jitEpoch++;
-    jitUserEpoch++;
+    ForgetUserEpochs();
     jitInvalidations++;
+
+    if (smp && jitCode[page] == 1)
+    {
+        m.SmpCodePage(cpuIndex, page, false);
+    }
+
     jitCode[page] = 0;
 
     if (!jit)
@@ -2005,6 +2217,18 @@ void* gLongEntry = nullptr;
 // отладка: DIMOBOX_NOTIER=1 — без холодного яруса (блок переводится с первого захода)
 bool gJitNoTier = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_NOTIER"); bool r = v != nullptr; free(v); return r; }();
 
+// уровень JitSegSig: DIMOBOX_JITSEG (0, 1, 2), по умолчанию 1
+extern const int gJitSegLevel = []()
+{
+    char* v = nullptr;
+    size_t len = 0;
+    _dupenv_s(&v, &len, "DIMOBOX_JITSEG");
+    int r = v ? std::atoi(v) : 1;
+    free(v);
+    return r;
+}();
+
+
 bool PcCpu::JitRun(int& n, int limit)
 {
     probeFault = false;
@@ -2019,7 +2243,21 @@ bool PcCpu::JitRun(int& n, int limit)
 
     bool longMode = (efer & EferLma) != 0;
 
-    // 64-битный режим: только генератор ARM64 (на x64 — интерпретатор); режим совместимости — интерпретатор
+    // 64-битный режим: только генератор ARM64 (на x64 — интерпретатор). Режим совместимости (32-битные программы
+    // в Windows x64) на ARM64 — плоский 32-битный генератор: адреса до 4 ГБ, 32-битный кэш страниц уже ходит по
+    // 4-уровневым таблицам (Walk -> Walk4). Дальше longMode = «64-битный код». Отладка: DIMOBOX_NOCOMPATJIT=1 — интерпретатор
+    bool compat = false;
+
+#if defined(__aarch64__)
+    static const bool noCompatJit = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_NOCOMPATJIT"); bool r = v != nullptr; free(v); return r; }();
+
+    if (longMode && !seg[CS].code64 && !noCompatJit)
+    {
+        compat = true;
+        longMode = false;
+    }
+#endif
+
 #if defined(__aarch64__)
     if (!PC_JIT_HOST || (longMode && !seg[CS].code64))
 #else
@@ -2112,7 +2350,7 @@ bool PcCpu::JitRun(int& n, int limit)
     }
 
     // только обычное ОЗУ
-    if (fetchHost < m.ram || fetchHost >= m.ram + m.ramSize)
+    if ((uintptr_t)fetchHost - (uintptr_t)m.ram >= m.ramSize)
     {
         noBlockWhy[2]++;
         return false;
@@ -2120,6 +2358,13 @@ bool PcCpu::JitRun(int& n, int limit)
 
     phys = (uint32_t)(fetchHost - m.ram) + (lin & 0xFFF);
     codeHost = fetchHost + (lin & 0xFFF);
+    }
+
+    // Сторонняя прошивка меняет режимы сегментов и переписывает теневое ПЗУ во время POST.
+    // Код из этой области выполняем интерпретатором. Загрузчик и ОС в ОЗУ используют JIT.
+    if (m.externalBios && phys >= 0xC0000 && phys < 0x100000)
+    {
+        return false;
     }
 
     uint32_t page = phys >> 12;
@@ -2207,7 +2452,9 @@ bool PcCpu::JitRun(int& n, int limit)
 #if defined(__aarch64__)
         // Windows 9x: общий сегмент данных 016F растёт вниз с нижней границей около A7A1h (ловушка нулевых указателей) —
         // тоже «плоский»: генератор ARM64 отдаёт обращения ниже 64 КБ интерпретатору (Host), он и выдаст #GP
-        return sg.base == 0 && sg.lo <= 0x10000 && sg.hi == 0xFFFFFFFF && sg.valid && sg.readable && sg.writable;
+        // Режим совместимости (WOW64): только нижняя граница 0 — генератор там не проверяет адреса ниже 64 КБ
+        // (Windows 9x в long mode не бывает; нижние страницы 64-битной Windows не отображены — промах кэша страниц)
+        return sg.base == 0 && (compat ? sg.lo == 0 : sg.lo <= 0x10000) && sg.hi == 0xFFFFFFFF && sg.valid && sg.readable && sg.writable;
 #else
         return sg.base == 0 && sg.lo == 0 && sg.hi == 0xFFFFFFFF && sg.valid && sg.readable && sg.writable;
 #endif
@@ -2215,19 +2462,21 @@ bool PcCpu::JitRun(int& n, int limit)
 
     uint32_t sig = longMode ? SigLong : (seg[CS].big ? SigCode32 : 0) | (seg[SS].big ? SigStack32 : 0) | ((cr0 & Cr0PE) ? SigProtected : 0) |
         ((cr0 & Cr0PE) && !V86() && flat(DS) && flat(ES) && flat(SS) ? SigFlat : 0) |
-        (V86() ? SigV86 : 0);
+        (V86() ? SigV86 : 0) | (compat ? SigCompat : 0);
     uint32_t keyBase = longMode ? ripHigh : seg[CS].base;
 
     static uint32_t debugMask = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_JITSIG"); uint32_t r = v ? strtoul(v, nullptr, 16) : 0xFFFFFFFFu; free(v); return r; }();
 
-    if (!(debugMask & (1u << sig)))
+    // режим совместимости — по биту обычного плоского кода (сдвиг больше 31 был бы неопределённым)
+    if (!(debugMask & (1u << (sig & ~SigCompat))))
     {
         return false;
     }
 
 #if defined(__aarch64__)
-    // генератор ARM64 знает только плоский 32-битный и 64-битный код: для остального не ищем блок вовсе
-    if (!longMode && sig != (SigCode32 | SigStack32 | SigProtected | SigFlat))
+    // генератор ARM64: плоский 32-битный, 64-битный и (JitSegSig) 16-битный/сегментный код; для остального блок не ищем.
+    // Режим совместимости — только плоский 32-битный (генератор сегментного кода о long mode не знает)
+    if (!longMode && !IsFlat32(sig) && (compat || !JitSegSig(sig)))
     {
         // отладка (dimocli): почему не плоский — CS16, SS16, DS, ES, SS, V86/реальный
         if (!(sig & SigCode32)) jitNotFlat[0]++;
@@ -2251,7 +2500,8 @@ bool PcCpu::JitRun(int& n, int limit)
     {
         const JitState::Fast& f = jit->fast[JitFastIndex(eip)];
 
-        uint32_t epoch = JitEpochFor(longMode);
+        // режим совместимости: код пользователя — пользовательская эпоха (общая в long mode переживает смену CR3)
+        uint32_t epoch = compat ? jitUserEpoch : JitEpochFor(longMode);
 
         if (f.eip == eip && f.high == (longMode ? ripHigh : 0u) && f.epoch == epoch && f.cpl == ((uint32_t)cpl | (sig << 8)) && f.host)
         {
@@ -2325,7 +2575,13 @@ bool PcCpu::JitRun(int& n, int limit)
         free(v);
         return r;
     }();
-    const int heatMax = heatLevel >= 0 ? heatLevel : (jit->size < (512u << 20) ? 1 : 0);
+    bool tierColdBlocks = jit->size < (512u << 20);
+#if defined(__ANDROID__) && defined(__aarch64__)
+    // Windows startup touches many blocks once. On a single fast core,
+    // defer their translation even when the code cache has plenty of room.
+    tierColdBlocks |= m.config.fastMode && m.config.cpu64 && m.cpuCount == 1;
+#endif
+    const int heatMax = heatLevel >= 0 ? heatLevel : (tierColdBlocks ? 1 : 0);
 
     if (!found && heatMax > 0 && !gJitNoTier)
     {
@@ -2389,10 +2645,7 @@ bool PcCpu::JitRun(int& n, int limit)
             uint32_t from = phys & 0xFFF;
             uint32_t to = entry ? std::min<uint32_t>(std::max(jitBlockEnd, from + 1), 0x1000) : from + 1;
 
-            for (uint32_t i = from; i < to; i++)
-            {
-                mask[i >> 6] |= 1ull << (i & 63);
-            }
+            MarkCode(mask, from, to);
 
             for (uint32_t at : jitDynList)
             {
@@ -2419,6 +2672,11 @@ bool PcCpu::JitRun(int& n, int limit)
         {
             jitCode[page] = 1;
             ForgetWriteHost(m.ram + ((size_t)page << 12));
+
+            if (smp)
+            {
+                m.SmpCodePage(cpuIndex, page, true);
+            }
         }
 
         // команда на стыке страниц, переведённая нативно: её байты на второй странице — тоже код этого блока
@@ -2428,15 +2686,17 @@ bool PcCpu::JitRun(int& n, int limit)
             jit->pages[p2].push_back(key);
             auto& mask2 = jit->codeBytes[p2];
 
-            for (uint32_t i = 0; i < jitCrossBytes && i < 0x1000; i++)
-            {
-                mask2[i >> 6] |= 1ull << (i & 63);
-            }
+            MarkCode(mask2, 0, std::min<uint32_t>(jitCrossBytes, 4096));
 
             if (jitCode[p2] == 0)
             {
                 jitCode[p2] = 1;
                 ForgetWriteHost(m.ram + ((size_t)p2 << 12));
+
+                if (smp)
+                {
+                    m.SmpCodePage(cpuIndex, p2, true);
+                }
             }
         }
 
@@ -2457,13 +2717,13 @@ bool PcCpu::JitRun(int& n, int limit)
 
     // 64 бита и плоский 32-бит (ARM64): запомнить блок для быстрых переходов из других блоков (RET, косвенные,
     // на другую страницу); «кольцо» в таблице — cpl | sig << 8
-    if (longMode || sig == (SigCode32 | SigStack32 | SigProtected | SigFlat))
+    if (longMode || IsFlat32(sig))
     {
         JitState::Fast& f = jit->fast[JitFastIndex(eip)];
 
         f.eip = eip;
         f.high = longMode ? ripHigh : 0;
-        f.epoch = JitEpochFor(longMode);
+        f.epoch = compat ? jitUserEpoch : JitEpochFor(longMode);
         f.cpl = (uint32_t)cpl | (sig << 8);
         f.host = entry + (longMode && gLongEntry ? 0 : JitBodyOffset);
         f.phys = phys;
@@ -3019,6 +3279,15 @@ void PcCpu::JitCheckChild(int fd, const uint32_t* pages, int pageCount)
 #else
 uint8_t* PcCpu::JitCompile(uint32_t startEip, uint32_t lin, const uint8_t* code, uint32_t sig)
 {
+    // SMP: общие static генератора — переводят процессоры по очереди
+    static std::mutex compileLock;
+    std::unique_lock<std::mutex> compileGuard(compileLock, std::defer_lock);
+
+    if (smp)
+    {
+        compileGuard.lock();
+    }
+
     Asm a;
 
     auto off = [&](const void* p) { return (int32_t)((const uint8_t*)p - (const uint8_t*)this); };
@@ -3121,6 +3390,7 @@ uint8_t* PcCpu::JitCompile(uint32_t startEip, uint32_t lin, const uint8_t* code,
         int segOverride = -1;
         bool rep = false;
         uint32_t k = 0;
+        bool lockPrefix = false;
 
         for (; k < 4; k++)
         {
@@ -3134,7 +3404,7 @@ uint8_t* PcCpu::JitCompile(uint32_t startEip, uint32_t lin, const uint8_t* code,
             else if (b == 0x3E) segOverride = DS;
             else if (b == 0x64) segOverride = FS;
             else if (b == 0x65) segOverride = GS;
-            else if (b == 0xF0) {}
+            else if (b == 0xF0) lockPrefix = true;
             else if (b == 0xF2 || b == 0xF3) rep = true;
             else break;
         }
@@ -3150,6 +3420,12 @@ uint8_t* PcCpu::JitCompile(uint32_t startEip, uint32_t lin, const uint8_t* code,
         uint32_t len = 0;
         // F2/F3 важны только для строковых инструкций и расширений 0F
         bool supported = !rep || (op != 0x0F && !(op >= 0xA4 && op <= 0xAF) && !(op >= 0x6C && op <= 0x6F));
+
+        // SMP: LOCK и XCHG с памятью — атомарно в интерпретаторе
+        if (smp && (lockPrefix || ((op == 0x86 || op == 0x87) && (p[1] >> 6) != 3)))
+        {
+            supported = false;
+        }
         bool endsBlock = false;
 
         std::vector<size_t> fail;

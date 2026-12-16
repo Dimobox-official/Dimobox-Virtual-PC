@@ -1,0 +1,292 @@
+{0} CPUs	{0} CPUs
++ Key	+ Tecla
++ New set	+ Novo conjunto
++ Stick	+ Analógico
+3dfx Voodoo (3D for games)	3dfx Voodoo (3D para jogos)
+64-bit processor (x86-64)	Processador de 64 bits (x86-64)
+A folder of the phone appears in the VM as disk D:; changes are copied back while it runs	Uma pasta do telefone aparece na VM como disco D:; as alterações são copiadas de volta durante a execução
+About	Sobre
+Allow	Permitir
+Any picture from the phone: shown on the VM card	Qualquer imagem do telefone: mostrada no cartão da VM
+App folder (no permission needed)	Pasta do app (sem permissão)
+Arrows	Setas
+Attach Guest Additions CD	Inserir o CD de Guest Additions
+Aurora	Aurora
+Auto	Auto
+BIOS and firmware	BIOS e firmware
+Boot logo	Logotipo de inicialização
+Boot order	Ordem de inicialização
+Built-in PC keyboard by default	Teclado de PC embutido por padrão
+Button	Botão
+By date used	Por data de uso
+By memory	Por memória
+By name	Por nome
+By size on disk	Por tamanho em disco
+By system	Por sistema
+CPU (compatibility)	CPU (compatibilidade)
+Cards	Cartões
+Change keys…	Alterar teclas…
+Choose another folder…	Escolher outra pasta…
+Choose picture…	Escolher imagem…
+Choose…	Escolher…
+Circle	Círculo
+Cirrus Logic GD5446 (Windows 95/98/ME/2000/XP)	Cirrus Logic GD5446 (Windows 95/98/ME/2000/XP)
+Clone	Clonar
+Color	Cor
+Compact list	Lista compacta
+Controller and boot	Controladora e inicialização
+Controls	Controles
+Controls (this phone)	Controles (este telefone)
+Controls and screen	Controles e tela
+Could not create the disk in 	Não foi possível criar o disco em 
+Create	Criar
+Create hard disk: {0} GB	Criar disco rígido: {0} GB
+Custom	Personalizado
+Custom height	Altura personalizada
+Custom width	Largura personalizada
+DDI (fast, grows as needed)	DDI (rápido, cresce conforme necessário)
+Delete	Excluir
+Delete current set	Excluir o conjunto atual
+Delete set 	Excluir o conjunto 
+Dimobox Core desktop resolution	Resolução da área de trabalho do Dimobox Core
+Disc inserted: run DimoboxTools.exe from the CD drive in Windows.\n\nShared folder: 	Disco inserido: execute DimoboxTools.exe da unidade de CD no Windows.\n\nPasta compartilhada: 
+Disk controller	Controladora de disco
+Disk image format	Formato da imagem de disco
+Disks	Discos
+Disks and media	Discos e mídias
+Display	Tela
+Done	Concluído
+Drag buttons to move them, tap to select	Arraste os botões para movê-los, toque para selecionar
+Enable I/O APIC	Ativar I/O APIC
+Enable PAE/NX	Ativar PAE/NX
+Execution cap (phone CPU load)	Limite de execução (carga da CPU do telefone)
+Existing hard disk image (.img .vhd .ddi .vmdk .vdi .qcow2 .qed .hdd)	Imagem de disco rígido existente (.img .vhd .ddi .vmdk .vdi .qcow2 .qed .hdd)
+Export current set…	Exportar o conjunto atual…
+Export to file…	Exportar para arquivo…
+Fewer device updates, emulation pinned to the fastest CPU cores. Timers stay correct.	Menos atualizações de dispositivos, emulação fixada nos núcleos mais rápidos. Os temporizadores continuam corretos.
+Fill	Preencher
+Fill (crop edges)	Preencher (cortar bordas)
+Finishing saving…	Concluindo o salvamento…
+Firmware	Firmware
+Fit	Ajustar
+Fit, keep proportions	Ajustar, manter proporções
+Floppy A: (.img)	Disquete A: (.img)
+Folder (disk D:)	Pasta (disco D:)
+Folder for virtual machines and hard disks	Pasta para máquinas virtuais e discos rígidos
+For 32-bit systems; 64-bit always has it	Para sistemas de 32 bits; 64 bits sempre tem
+GB	GB
+Gamepad = arrows, Enter, Esc, Space	Controle = setas, Enter, Esc, Espaço
+General	Geral
+General settings	Configurações gerais
+Grid	Grade
+Guest Additions	Guest Additions
+Guest Additions + shared folder	Guest Additions + pasta compartilhada
+Guest Additions CD is not in this build	O CD de Guest Additions não está nesta versão
+Hard disk created: 	Disco rígido criado: 
+Hard disk in the VM folder: 	Disco rígido na pasta da VM: 
+Hide / show buttons	Ocultar / mostrar botões
+Icon (picture)…	Ícone (imagem)…
+Images are read from phone storage directly	As imagens são lidas diretamente do armazenamento do telefone
+Import from file…	Importar de arquivo…
+Imported	Importado
+Imported: 	Importado: 
+Integer	Inteiro
+Integer scale (sharp pixels)	Escala inteira (pixels nítidos)
+Internet through the phone (NAT)	Internet pelo telefone (NAT)
+Invisible (works, shown only in the editor)	Invisível (funciona, visível só no editor)
+JIT compiler	Compilador JIT
+Keys (several = combination)	Teclas (várias = combinação)
+Label	Rótulo
+Landscape	Paisagem
+Left mouse	Botão esquerdo
+Like this phone (with DPI scale)	Como este telefone (com escala DPI)
+Limit (50%)	Limitar (50%)
+Limit the emulator speed to save battery? It can be turned off in the menu.	Limitar a velocidade do emulador para economizar bateria? Pode ser desligado no menu.
+Logo pause: {0} s	Pausa do logotipo: {0} s
+Low battery	Bateria fraca
+MB	MB
+Machines already created stay in the old folder.	As máquinas já criadas ficam na pasta antiga.
+Memory (RAM)	Memória (RAM)
+Memory: 	Memória: 
+Middle mouse	Botão do meio
+Mint paper	Papel menta
+Mouse speed: {0}%	Velocidade do mouse: {0}%
+My set	Meu conjunto
+Name	Nome
+Needed by Windows 8/10/11	Necessário para Windows 8/10/11
+Network	Rede
+Network (internet)	Rede (internet)
+Network adapter	Adaptador de rede
+New VM	Nova VM
+New hard disk: keep current	Novo disco rígido: manter o atual
+New hard disk: none	Novo disco rígido: nenhum
+No	Não
+No saved state yet	Ainda não há estado salvo
+None	Nenhum
+Not a controls file	Não é um arquivo de controles
+Not a controls file: 	Não é um arquivo de controles: 
+Not a picture	Não é uma imagem
+Off for DOS and Windows 98	Desligado para DOS e Windows 98
+Off: only the old 8259 interrupt controller	Desligado: só o antigo controlador de interrupções 8259
+Off: the machine keeps working in the background (downloads, installation), but uses battery.	Desligado: a máquina continua em segundo plano (downloads, instalação), mas gasta bateria.
+On ARM64 the fast interpreter works (ARM64 JIT is the next step)	No ARM64 funciona o interpretador rápido (o JIT ARM64 é o próximo passo)
+On-screen button sets	Conjuntos de botões na tela
+On-screen buttons	Botões na tela
+On-screen buttons for new machines	Botões na tela para novas máquinas
+Opacity	Opacidade
+OpenGL ES (sharp, no flicker)	OpenGL ES (nítido, sem cintilação)
+Orientation	Orientação
+PC emulator: x86 / x86-64 processor, BIOS, VGA/VESA, IDE/AHCI, Sound Blaster 16, AC'97, Intel HD Audio, network with NAT.\n\nRuns DOS, Windows 95-11, Linux and its own Dimobox Core shell.\n\nEngine: {0}	Emulador de PC: processador x86 / x86-64, BIOS, VGA/VESA, IDE/AHCI, Sound Blaster 16, AC'97, Intel HD Audio, rede com NAT.\n\nExecuta DOS, Windows 95–11, Linux e o próprio shell Dimobox Core.\n\nMotor: {0}
+PC speaker	Alto-falante do PC
+Pause the machine and save its state (fast start even if Android closes the app)	Pausar a máquina e salvar o estado (início rápido mesmo se o Android fechar o app)
+Phone storage	Armazenamento do telefone
+Phone storage: 	Armazenamento do telefone: 
+Please wait…	Aguarde…
+Portrait	Retrato
+Power button sent. Press again to force power off	Botão de energia enviado. Pressione de novo para forçar o desligamento
+Power off	Desligar
+Power saving: off	Economia de energia: desligada
+Power saving: on	Economia de energia: ligada
+Press sound…	Som ao tocar…
+Private app storage	Armazenamento privado do app
+Processor	Processador
+Processors (guest cores)	Processadores (núcleos do convidado)
+Properties…	Propriedades…
+Rectangle	Retângulo
+Remove	Remover
+Remove icon and sound	Remover ícone e som
+Resuming…	Retomando…
+Reverse order	Ordem inversa
+Right mouse	Botão direito
+Rounded	Arredondado
+Running machine	Máquina em execução
+SD card	Cartão SD
+Save	Salvar
+Save and exit	Salvar e sair
+Save the machine state for a fast start next time?	Salvar o estado da máquina para um início rápido da próxima vez?
+Saved	Salvo
+Saving…	Salvando…
+Scaling filter	Filtro de escala
+Screen output	Saída de tela
+Screen scaling	Escala da tela
+Second network card	Segunda placa de rede
+Set name	Nome do conjunto
+Shape	Forma
+Shared folder	Pasta compartilhada
+Sharp pixels	Pixels nítidos
+Show key bar at start	Mostrar barra de teclas ao iniciar
+Show speed (MIPS) and resolution	Mostrar velocidade (MIPS) e resolução
+Smooth	Suave
+Sound	Som
+Standard VGA / VESA (Windows 7+, Linux, DOS)	VGA / VESA padrão (Windows 7+, Linux, DOS)
+Stretch	Esticar
+Stretch to full screen	Esticar para tela cheia
+Sunset	Pôr do sol
+System template (fills memory, disk and devices)	Modelo de sistema (preenche memória, disco e dispositivos)
+Tap a button first	Toque primeiro em um botão
+Terminal	Terminal
+Text mode	Modo texto
+The disk takes space only as data is written (DDI, VHD).	O disco só ocupa espaço conforme os dados são gravados (DDI, VHD).
+The virtual machine is running	A máquina virtual está em execução
+Toggle (first press holds, second releases)	Alternar (primeiro toque segura, segundo solta)
+Touch input	Entrada por toque
+Touchpad (relative)	Touchpad (relativo)
+Touchpad, tap to click off	Touchpad, tocar para clicar desligado
+Translates 32-bit guest code to native ARM64/x86-64 code: up to 6x faster	Traduz o código de 32 bits do convidado para código nativo ARM64/x86-64: até 6x mais rápido
+Turn the machine off to change its settings (floppy and CD can be changed in the machine window).	Desligue a máquina para alterar as configurações (disquete e CD podem ser trocados na janela da máquina).
+VM clock offset, hours	Desvio do relógio da VM, horas
+VM icon	Ícone da VM
+VMware SVGA 3D (Windows 7/8/10: DimoboxTools from the Guest Additions CD)	VMware SVGA 3D (Windows 7/8/10: DimoboxTools do CD de Guest Additions)
+VMware SVGA II (Windows 95/98: driver on Guest Additions CD; Linux)	VMware SVGA II (Windows 95/98: driver no CD de Guest Additions; Linux)
+Vibrate on button press	Vibrar ao tocar
+Video	Vídeo
+Video card	Placa de vídeo
+Video memory: {0} MB	Memória de vídeo: {0} MB
+Virtual machines	Máquinas virtuais
+Volume keys = mouse buttons	Teclas de volume = botões do mouse
+WASD games	Jogos WASD
+When the app is minimized	Quando o app é minimizado
+Windows 95/98: Glide and Direct3D games; needs 3dfx drivers	Windows 95/98: jogos Glide e Direct3D; requer drivers 3dfx
+Windows 9x logo fix	Correção do logotipo do Windows 9x
+\n\nWith the additions installed it appears as a new disk within seconds, otherwise after a restart of Windows.	\n\nCom as adições instaladas, aparece como novo disco em segundos; caso contrário, após reiniciar o Windows.
+interpreter	interpretador
+new {0} GB	novo {0} GB
+no buttons	sem botões
+no hard disk	sem disco rígido
+none	nenhum
+off	desligado
+virtio-gpu (Linux: any resolution; 3D later)	virtio-gpu (Linux: qualquer resolução; 3D depois)
+Machines: 	Máquinas: 
+⚡ Extreme speed	⚡ Velocidade extrema
+Scale (DPI) for «like this phone»: {0}%	Escala (DPI) para “como este telefone”: {0}%
+To use a shared folder in phone storage, allow Dimobox «Access to all files».	Para usar uma pasta compartilhada no armazenamento do telefone, permita ao Dimobox “Acesso a todos os arquivos”.
+Dimobox GPU (own video card, early: 2D; driver later)	Dimobox GPU (placa de vídeo própria, inicial: 2D; driver depois)
+OS store	Loja de SO
+OS store: ready machines	Loja de SO: máquinas prontas
+Download and create	Baixar e criar
+Loading the catalog...	Carregando o catálogo...
+The machine is ready: 	A máquina está pronta: 
+Downloading	Baixando
+Unpacking (this can take a few minutes)	Descompactando (pode levar alguns minutos)
+Connecting...	Conectando...
+Download: 	Download: 
+Author: 	Autor: 
+Cancelled	Cancelado
+GPU driver (Turnip)	Driver de GPU (Turnip)
+GPU driver (Vulkan)	Driver de GPU (Vulkan)
+System driver (Adreno / Mali)	Driver do sistema (Adreno / Mali)
+Check	Verificar
+Import…	Importar…
+Delete	Excluir
+Checking Vulkan…	Verificando o Vulkan…
+Driver added: 	Driver adicionado: 
+LMB	Botão esq.
+RMB	Botão dir.
+MMB	Botão meio
+USB devices	Dispositivos USB
+USB device connected while a VM runs	Dispositivo USB ligado com uma máquina em execução
+Keep in Android	Manter no Android
+To the VM	Para a máquina
+If you don't answer the question in time:	Se não responder a tempo:
+no timer	sem temporizador
+{0} s	{0} s
+not available (Android 10+ ARM64 needed)	indisponível (requer Android 10+ ARM64)
+another driver is active until the app restarts	outro driver está ativo até reiniciar o app
+Not a GPU driver: meta.json with libraryName is missing	Não é um driver de GPU: falta meta.json com libraryName
+\nThe driver is remembered. 3D in machines (SVGA3D, virgl) goes through Zink on this driver. After changing the driver, restart the app.	\nO driver fica guardado. O 3D das máquinas (SVGA3D, virgl) passa pelo Zink com este driver. Depois de trocar o driver, reinicie o app.
+System driver	Driver do sistema
+Server answered 	O servidor respondeu 
+The catalog is empty.	O catálogo está vazio.
+Not enough free space: need 	Espaço insuficiente: precisa de 
+, free 	, livre 
+The download is damaged (SHA-256 does not match). Try again.	O download está corrompido (SHA-256 não confere). Tente novamente.
+Catalog address…	Endereço do catálogo…
+Catalog address	Endereço do catálogo
+Link to catalog.json. Empty — the main Dimobox catalog.	Link para catalog.json. Vazio — o catálogo principal do Dimobox.
+Needs on the phone: 	Ocupa no telefone: 
+Unplugged: 	Desligado: 
+No access to the device: 	Sem acesso ao dispositivo: 
+USB device	Dispositivo USB
+Virtual machine	Máquina virtual
+ stays in Android: USB is off in this VM's settings (VM settings → USB)	 fica no Android: o USB está desligado nas definições desta máquina (Definições da máquina → USB)
+Connected: 	Ligado: 
+Where should it work?	Onde deve funcionar?
+In {0} s: 	Em {0} s: 
+USB is off in this VM's settings	O USB está desligado nas definições desta máquina
+Cannot open 	Não foi possível abrir 
+No free USB ports in the VM (4 max)	Sem portas USB livres na máquina (máx. 4)
+ → virtual machine	 → máquina virtual
+ → Android	 → Android
+No USB devices. Connect one through an OTG adapter.	Sem dispositivos USB. Ligue um através de um adaptador OTG.
+USB is off in this VM's settings (VM settings → USB). Turn it on and restart the VM.	O USB está desligado nas definições desta máquina (Definições da máquina → USB). Ligue-o e reinicie a máquina.
+in the VM — tap to return to Android	na máquina — toque para devolver ao Android
+in Android — tap to connect to the VM	no Android — toque para ligar à máquina
+Phone USB devices (through OTG) can be passed into the VM: Wi-Fi adapters, phones in fastboot and others	Os dispositivos USB do telefone (via OTG) podem ser passados para a máquina: adaptadores Wi-Fi, telefones em fastboot e outros
+USB 2.0 controller (EHCI)	Controlador USB 2.0 (EHCI)
+ keeps reconnecting — left in Android. To connect it again: VM menu → USB devices	 está sempre a religar-se — fica no Android. Para ligar de novo: menu da VM → Dispositivos USB
+Touch screen and tilt sensor	Ecrã tátil e sensor de inclinação
+Like a tablet: multitouch in Windows 7+ and Linux, tilt sensor in Windows 8+ and Linux; also in the VM menu while it runs	Como um tablet: multitoque no Windows 7+ e Linux, sensor de inclinação no Windows 8+ e Linux; também no menu da VM em execução
+touch	tátil
+No free USB port in the VM (4 max): return a device to Android	Não há portas USB livres na VM (máx. 4): devolva um dispositivo ao Android
+Touch screen on: touch the VM screen with your fingers (Windows 7+, Linux; XP — as a mouse)	Ecrã tátil ligado: toque no ecrã da VM com os dedos (Windows 7+, Linux; XP — como rato)
+Touch screen off: touchpad again	Ecrã tátil desligado: de novo touchpad

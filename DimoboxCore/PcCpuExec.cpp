@@ -2,6 +2,8 @@
 #include "PcMachine.h"
 
 #include <bit>
+#include <cstdlib>
+#include <unordered_set>
 
 
 // Декодер и исполнение инструкций x86 (PC-режим).
@@ -885,7 +887,159 @@ void PcCpu::StringOp(uint8_t opcode)
         return;
     }
 
-    for (int iteration = 0; iteration < 8192; iteration++)
+    // Быстрый путь REP MOVS / REP STOS вперёд (32-битные адреса): кусками внутри страниц прямо в ОЗУ хоста.
+    // Игры (HL2 в WOW64) так копируют вершины, текстуры и буферы; поэлементно через RdN/WrN уходило ~10% времени
+    // телефона. Приёмником может быть и линейный кадр, если он доступен через кэш обычных записей.
+    // Порядок проверок как у процессора: сначала чтение источника, потом запись приёмника
+    uint32_t vramSteps = 0;
+    if (rep && ad32 && !Flag(FlagDF) && (kind == 0xA4 || kind == 0xAA) && !watchPhys)
+    {
+        const bool user = UserAccess();
+        uint32_t done = 0;
+
+        while (true)
+        {
+            const uint32_t count = r[ECX];
+
+            if (count == 0)
+            {
+                return;
+            }
+
+            // прерывания между частями — как у медленного пути
+            if (done >= 0x10000 || vramSteps == 8192)
+            {
+                eip = startEip;
+                return;
+            }
+
+            const uint32_t di = r[EDI];
+            const uint32_t si = r[ESI];
+            const uint32_t dl = seg[ES].base + di;
+            const uint32_t sl = seg[src].base + si;
+
+            uint32_t n = (0x1000 - (dl & 0xFFF)) / bytes;
+
+            if (kind == 0xA4)
+            {
+                n = std::min(n, (0x1000 - (sl & 0xFFF)) / bytes);
+            }
+
+            n = std::min(n, count);
+            if (vramSteps) n = std::min(n, 8192u - vramSteps);
+
+            // элемент на стыке страниц или перенос через 4 ГБ — медленный путь
+            if (n == 0 || (uint64_t)di + n * bytes > 0x100000000ull || (kind == 0xA4 && (uint64_t)si + n * bytes > 0x100000000ull))
+            {
+                break;
+            }
+
+            const uint32_t len = n * bytes;
+            const uint8_t* hs = nullptr;
+
+            // весь кусок внутри сегментов, иначе — медленный путь (он даст исключение ровно на нужном элементе)
+            const PcSegment& sgd = seg[ES];
+            const PcSegment& sgs = seg[src];
+
+            if (!sgd.valid || !sgd.writable || di < sgd.lo || (uint64_t)di + len - 1 > sgd.hi ||
+                (kind == 0xA4 && (!sgs.valid || !sgs.readable || si < sgs.lo || (uint64_t)si + len - 1 > sgs.hi)))
+            {
+                break;
+            }
+
+            if (kind == 0xA4)
+            {
+                const uint64_t ps = Translate(sl, false, user);
+                const uint32_t as = (uint32_t)ps & m.a20Mask;
+
+                if ((ps >> 32) || !m.IsFast(as & ~0xFFFu) || !m.IsFast((as & ~0xFFFu) + 0xFFF))
+                {
+                    break;
+                }
+
+                hs = m.ram + as;
+            }
+
+            const uint64_t pd = Translate(dl, true, user);
+            const uint32_t ad = (uint32_t)pd & m.a20Mask;
+
+            if (pd >> 32) break;
+            const uint32_t page = ad & ~0xFFFu;
+            uint8_t* hd;
+
+            if (m.IsFast(page) && m.IsFast(page + 0xFFF))
+            {
+                if (vramSteps) break;
+                hd = m.ram + ad;
+                // перекрытие «приёмник чуть дальше источника»: процессор размножает байты, memmove — нет
+                if (hs && hd > hs && hd < hs + len) break;
+                JitCheckWrite(ad, len);
+            }
+            else
+            {
+                // Только однопроцессорный режим и линейный кадр. DirectVram отклоняет
+                // банки, смещение адресов Cirrus, активный BitBLT и страницы регистров.
+                static const bool direct = std::getenv("DIMOBOX_NOREPVRAM") == nullptr;
+                if (!direct || smp || lockTx || page < m.ramSize || page < m.lfb || m.vmsvga.enabled) break;
+                uint8_t* frame = m.DirectVram(page);
+                if (!frame) break;
+                hd = frame + (ad & 0xFFF);
+
+                // Первый элемент новой страницы проходит через обычный диспетчер
+                // MMIO. Копируем остаток только при точном совпадении с тем адресом,
+                // который WrN использовал бы для каждого следующего элемента.
+                uint8_t* cached = HostPtr(writePages, dl);
+                if (!cached)
+                {
+                    WrN(bits, ES, di, hs ? RdN(bits, src, si) : GetReg(bits, EAX));
+                    if (hs) r[ESI] = si + bytes;
+                    r[EDI] = di + bytes;
+                    r[ECX] = count - 1;
+                    if (count == 1) return;
+                    done += bytes;
+                    ++vramSteps;
+                    if (HostPtr(writePages, dl) != hd) break;
+                    continue;
+                }
+                if (cached != hd) break;
+                vramSteps += n;
+            }
+
+            if (kind == 0xA4)
+            {
+                std::memmove(hd, hs, len);
+                r[ESI] = si + len;
+            }
+            else if (bytes == 1)
+            {
+                std::memset(hd, (uint8_t)r[EAX], len);
+            }
+            else if (bytes == 2)
+            {
+                const uint16_t v = (uint16_t)r[EAX];
+
+                for (uint32_t i = 0; i < n; i++)
+                {
+                    std::memcpy(hd + i * 2, &v, 2);
+                }
+            }
+            else
+            {
+                const uint32_t v = r[EAX];
+
+                for (uint32_t i = 0; i < n; i++)
+                {
+                    std::memcpy(hd + i * 4, &v, 4);
+                }
+            }
+
+            r[EDI] = di + len;
+            r[ECX] = count - n;
+            done += len;
+        }
+    }
+
+    for (uint32_t iteration = vramSteps; iteration < 8192; iteration++)
     {
         uint32_t si = r[ESI] & amask;
         uint32_t di = r[EDI] & amask;
@@ -1470,10 +1624,18 @@ void PcCpu::Cpuid()
         r[EAX] = CpuSignature();
         r[EBX] = 0x00010800;
         r[ECX] = 0;
+
+        // SMP: APIC ID этого процессора и число логических процессоров в корпусе
+        if (m.cpuCount > 1)
+        {
+            r[EBX] = 0x00000800u | ((uint32_t)m.cpuCount << 16) | ((uint32_t)cpuIndex << 24);
+        }
         // + MTRR (12) и PAT (16): без PAT 64-битные Windows 7/10 останавливаются с UNSUPPORTED_PROCESSOR (0x5D);
         // регистры MTRR пустые (MTRRcap = 0), PAT хранится как обычный MSR
         r[EDX] = (1u << 0) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 8) |
             (1u << 11) | (1u << 12) | (1u << 13) | (1u << 15) | (1u << 16) | (1u << 24);
+
+        if (!m.config.tscEnabled) r[EDX] &= ~(1u << 4);
 
         // PAE выключен в настройках (у x86-64 он обязателен)
         if (!m.config.pae && !m.config.cpu64)
@@ -1500,6 +1662,12 @@ void PcCpu::Cpuid()
         if (m.config.cpuSse)
         {
             r[EDX] |= (1u << 19) | (1u << 23) | (1u << 25) | (1u << 26);     // CLFLUSH, MMX, SSE, SSE2
+        }
+
+        // HTT: в корпусе несколько логических процессоров (EBX[23:16]); сколько ядер — лист 4
+        if (m.cpuCount > 1)
+        {
+            r[EDX] |= 1u << 28;
         }
         break;
 
@@ -1529,6 +1697,17 @@ void PcCpu::Cpuid()
             r[EAX] = caches[sub][0];
             r[EBX] = caches[sub][1];
             r[ECX] = caches[sub][2];
+
+            // SMP: EAX[31:26] — ядер в корпусе - 1 (по ядру на процессор, без Hyper-Threading); L3 — общий
+            if (m.cpuCount > 1)
+            {
+                r[EAX] |= (uint32_t)(m.cpuCount - 1) << 26;
+
+                if (sub == 3)
+                {
+                    r[EAX] |= (uint32_t)(m.cpuCount - 1) << 14;
+                }
+            }
         }
         else
         {
@@ -2554,6 +2733,18 @@ bool PcCpu::Fast32()
 // Однобайтовые опкоды
 // ============================================================
 
+// отладка: задана ли точка останова DIMOBOX_BPRVA (тогда быстрые пути интерпретатора выключены)
+bool PcDebugBpOn()
+{
+    char* v = nullptr;
+    size_t len = 0;
+    _dupenv_s(&v, &len, "DIMOBOX_BPRVA");
+    bool on = v != nullptr;
+    free(v);
+    return on;
+}
+
+
 void PcCpu::Execute()
 {
     if ((efer & EferLma) && seg[CS].code64)
@@ -2569,11 +2760,49 @@ void PcCpu::Execute()
     repPrefix = 0;
     prefix66 = false;
 
+    // SMP: транзакция LOCK живёт одну команду
+    if (lockTx)
+    {
+        lockTx = false;
+        lockHost = nullptr;
+    }
+
     if (pcTrace)
     {
         historyCs[historyIndex & 4095] = seg[CS].sel;
         historyEip[historyIndex & 4095] = eip;
         historyIndex++;
+
+        // отладка: DIMOBOX_BPRVA=<модуль.pdb>:<rva hex> — точка останова (только интерпретатор, jit=0): журнал и цепочка вызовов
+        static const std::string bpWant = []()
+        {
+            char* v = nullptr;
+            size_t len = 0;
+            _dupenv_s(&v, &len, "DIMOBOX_BPRVA");
+            std::string s = v ? v : "";
+            free(v);
+            size_t colon = s.find(':');
+            return colon == std::string::npos ? std::string() : "+" + s.substr(colon + 1) + " " + s.substr(0, colon);
+        }();
+        static int bpHits = 0;
+
+        if (!bpWant.empty() && bpHits < 8 && (cr0 & 0x80000000u))
+        {
+            static const uint32_t bpLow = (uint32_t)strtoul(bpWant.c_str() + 1, nullptr, 16) & 0xFFF;
+            uint32_t lin = seg[CS].base + eip;
+
+            // адреса, уже проверенные и не подошедшие (поиск модуля дорогой)
+            static std::unordered_set<uint32_t> bpMiss;
+
+            if ((lin & 0xFFF) == bpLow && lin >= 0x80000000u && !bpMiss.count(lin) && (DebugModule(lin) == bpWant || (bpMiss.insert(lin), false)))
+            {
+                bpHits++;
+                std::fprintf(pcTrace, "breakpoint %s at %08X eax=%08X ecx=%08X edx=%08X esp=%08X ebp=%08X\n", bpWant.c_str(), lin,
+                    r[EAX], r[ECX], r[EDX], r[ESP], r[EBP]);
+                startEip = eip;
+                DumpHistory("breakpoint");
+            }
+        }
     }
 
     if (traceSteps && pcTrace)
@@ -2615,7 +2844,7 @@ void PcCpu::Execute()
         case 0x65: segOverride = GS; continue;
         case 0x66: op32 = !seg[CS].big; prefix66 = true; continue;
         case 0x67: ad32 = !seg[CS].big; continue;
-        case 0xF0: continue;
+        case 0xF0: lockTx = smp; continue;
         case 0xF2:
         case 0xF3: repPrefix = op; continue;
         default: break;
@@ -3000,6 +3229,7 @@ void PcCpu::Execute()
     {
         ModRM mr;
         DecodeModRM(mr);
+        lockTx = smp && !mr.isReg;      // XCHG с памятью — всегда атомарный
         uint32_t a = ReadE(8, mr);
         WriteE(8, mr, Reg8(mr.reg));
         Reg8(mr.reg) = (uint8_t)a;
@@ -3010,6 +3240,7 @@ void PcCpu::Execute()
     {
         ModRM mr;
         DecodeModRM(mr);
+        lockTx = smp && !mr.isReg;
         uint32_t a = ReadE(osz, mr);
         WriteE(osz, mr, GetReg(osz, mr.reg));
         SetReg(osz, mr.reg, a);
@@ -3113,6 +3344,12 @@ void PcCpu::Execute()
     }
 
     case 0x90:
+        // PAUSE при нескольких процессорах: отдать ядро хоста — раз в 16 команд (sched_yield — системный вызов;
+        // на каждую PAUSE он давал ~3% времени загрузки Win10 на телефоне, а свободное ядро у второго ЦП обычно есть)
+        if (smp && repPrefix == 0xF3 && (++pauseSpins & 15) == 0)
+        {
+            std::this_thread::yield();
+        }
         return;
 
     case 0x91: case 0x92: case 0x93:
@@ -3710,6 +3947,7 @@ void PcCpu::Execute0F()
         return;
 
     case 0x31:      // RDTSC
+        if (!m.config.tscEnabled) UD();
         if ((cr4 & Cr4TSD) && ProtectedMode() && (cpl != 0 || V86()))
         {
             GP(0);
@@ -3987,6 +4225,36 @@ void PcCpu::Execute0F()
         return;
     }
 
+    case 0x38:      // CRC32 (F2 0F 38 F0/F1, SSE4.2): refs.sys Windows 8.1 x86 зовёт её без проверки CPUID
+    {
+        uint8_t third = Fetch8();
+
+        if (repPrefix != 0xF2 || (third != 0xF0 && third != 0xF1))
+        {
+            UD();
+        }
+
+        ModRM mr;
+        DecodeModRM(mr);
+
+        int bits = third == 0xF0 ? 8 : osz;
+        uint32_t v = ReadE(bits, mr);
+        uint32_t crc = r[mr.reg];
+
+        for (int i = 0; i < bits / 8; i++)
+        {
+            crc ^= (uint8_t)(v >> (8 * i));
+
+            for (int b = 0; b < 8; b++)
+            {
+                crc = (crc >> 1) ^ (0x82F63B78u & (0u - (crc & 1)));
+            }
+        }
+
+        r[mr.reg] = crc;
+        return;
+    }
+
     case 0xC0:
     case 0xC1:      // XADD
     {
@@ -4012,6 +4280,31 @@ void PcCpu::Execute0F()
         if (mr.isReg || mr.reg != 1)
         {
             UD();
+        }
+
+        // SMP: атомарно, одной операцией хоста
+        if (smp)
+        {
+            bool lin64 = mr.seg == Seg64;
+            uint64_t lin = lin64 ? memHigh + mr.off : SegCheck(mr.seg, mr.off, 8, true);
+            uint64_t expect = ((uint64_t)r[EDX] << 32) | r[EAX];
+            uint64_t old = 0;
+
+            lockTx = false;
+
+            if (LockCmpxchg8(lin, lin64, expect, ((uint64_t)r[ECX] << 32) | r[EBX], old))
+            {
+                bool equal = old == expect;
+
+                if (!equal)
+                {
+                    r[EAX] = (uint32_t)old;
+                    r[EDX] = (uint32_t)(old >> 32);
+                }
+
+                SetFlag(FlagZF, equal);
+                return;
+            }
         }
 
         uint32_t lo = Rd32(mr.seg, mr.off);
@@ -4073,7 +4366,7 @@ uint64_t PcCpu::ReadMsr(uint32_t index)
 {
     switch (index)
     {
-    case 0x10: return ReadTsc();
+    case 0x10: if (!m.config.tscEnabled) GP(0); return ReadTsc();
     case 0x174: return sysenterCs;
     case 0x175: return sysenterEsp;
     case 0x176: return sysenterEip;
@@ -4086,7 +4379,7 @@ uint64_t PcCpu::ReadMsr(uint32_t index)
     case 0xC0000101: return gsBase;
     case 0xC0000102: return kernelGsBase;
     case 0xC0000103: return tscAux;
-    case 0x1B: return m.lapic.baseMsr;
+    case 0x1B: return lapic->baseMsr;
     case 0xFE: return 0;                        // MTRRcap: нет переменных и фиксированных MTRR
 
     // IA32_ARCH_CAPABILITIES: RDCL_NO (нет Meltdown — без PTI/KVA Shadow), SKIP_L1DFL_VMENTRY, SSB_NO, MDS_NO,
@@ -4119,13 +4412,13 @@ void PcCpu::WriteMsr(uint32_t index, uint64_t value)
 {
     switch (index)
     {
-    case 0x10: SetTsc(value); return;
+    case 0x10: if (!m.config.tscEnabled) GP(0); SetTsc(value); return;
     case 0x174: sysenterCs = (uint32_t)value & 0xFFFF; return;
     case 0x175: sysenterEsp = (uint32_t)value; return;
     case 0x176: sysenterEip = (uint32_t)value; return;
 
     case 0x1B:
-        m.lapic.SetBaseMsr(value);
+        { PcMachine::DevLock lock(m); lapic->SetBaseMsr(value); }
         return;
 
     case 0xC0000080:

@@ -4,10 +4,11 @@ An x86/x86-64 PC emulator for Windows and Android that runs DOS, Windows 95–11
 
 The source code was published on **December 14, 2026** under the [MIT license](LICENSE). Prebuilt packages are available from [Releases](../../releases).
 
-## Downloads
+## Dimobox 2.9.3 GPU Test
 
-- Windows 10/11 x64: the `Dimobox-Virtual-PC-<version>-x64.msi` installer or the `...-portable-x64.zip` portable package.
-- Android ARM64: `Dimobox-Virtual-PC-<version>-android.apk`.
+[Release notes and downloads](RELEASE-NOTES.md) · [GPU benchmarks and limitations](GPU-TEST.md) · [Checksums](https://github.com/Dimobox-official/Dimobox-Virtual-PC/releases/download/v2.9.3-gpu-test/SHA256SUMS.txt)
+
+This tag contains the sources for the GPU test builds. Both the Windows x64 ZIP and the universal Android APK include the guest additions disc. The Android package uses a debug signing certificate. Shut the guest down and back up your VMs before testing.
 
 ## Verification and security
 
@@ -17,13 +18,11 @@ The source code was published on **December 14, 2026** under the [MIT license](L
 
 ## Build from source
 
-On Windows, install SDL2, for example with `vcpkg install sdl2:x64-windows`. Open `DimoboxCore.slnx` in Visual Studio 2026 with the Desktop Development with C++ workload and build **Release | x64**. Run `DimoboxCore.exe --test-pc` to test the emulator.
+For the Windows x64 test build, follow the [MinGW and SDL2 instructions](tools/mingw/README.md). Run `DimoboxCore.exe --test-pc` to test the emulator.
 
-Windows VirGL support is enabled when both `virgl.lib` and `epoxy.lib` are available in `third_party/lib/win64`. Their source is in `third_party/src`.
+For the universal Android build, see the [Gradle instructions](DimoboxAndroid/README.md). To include the exact guest additions disc, extract `Dimobox-GuestAdditions.iso` from the Windows ZIP into `build/bin/` before invoking Gradle. [Driver packages](guest/additions/PACKAGES.CSV) include their source URLs and SHA-256 digests.
 
-For Android, see the [build instructions](DimoboxAndroid/README.md).
-
-This repository contains a source snapshot. See the [verification guide](VERIFY.md) to check which commit produced a specific verification build.
+The public CI verification guide describes earlier builds. The locally built 2.9.3 packages have [their own verification results](verification/gpu/).
 
 ## Features
 

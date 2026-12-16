@@ -14,6 +14,9 @@
 #include <strings.h>
 #include <sys/time.h>
 #include <algorithm>
+#include <cerrno>
+#include <climits>
+#include <dlfcn.h>
 
 #ifndef __forceinline
 #define __forceinline inline __attribute__((always_inline))
@@ -75,8 +78,26 @@ inline int _wfopen_s(FILE** f, const wchar_t* name, const wchar_t* mode)
 }
 inline FILE* _wfopen(const wchar_t* name, const wchar_t* mode) { return DimoboxOpen(DimoboxNarrow(name).c_str(), DimoboxNarrow(mode).c_str()); }
 
-inline int _fseeki64(FILE* f, long long o, int w) { return fseeko(f, (off_t)o, w); }
-inline long long _ftelli64(FILE* f) { return (long long)ftello(f); }
+// На 32-битном Android fseeko64 появился в API 24. На 5/6 возвращаем EOVERFLOW, а не обрезаем смещение.
+inline int _fseeki64(FILE* f, long long o, int w)
+{
+#if __SIZEOF_POINTER__ == 4
+    using Seek = int (*)(FILE*, off64_t, int);
+    static auto seek = reinterpret_cast<Seek>(dlsym(RTLD_DEFAULT, "fseeko64"));
+    if (seek) return seek(f, o, w);
+    if (o < LONG_MIN || o > LONG_MAX) { errno = EOVERFLOW; return -1; }
+#endif
+    return fseeko(f, (off_t)o, w);
+}
+inline long long _ftelli64(FILE* f)
+{
+#if __SIZEOF_POINTER__ == 4
+    using Tell = off64_t (*)(FILE*);
+    static auto tell = reinterpret_cast<Tell>(dlsym(RTLD_DEFAULT, "ftello64"));
+    if (tell) return tell(f);
+#endif
+    return (long long)ftello(f);
+}
 
 inline int _dupenv_s(char** buffer, size_t* len, const char* name)
 {

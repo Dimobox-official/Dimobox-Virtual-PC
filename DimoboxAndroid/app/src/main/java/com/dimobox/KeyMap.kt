@@ -20,6 +20,7 @@ object KeyMap {
         for (i in 0 until 10) put(KeyEvent.KEYCODE_F1 + i, 0x3B + i)
         put(KeyEvent.KEYCODE_F11, 0x57); put(KeyEvent.KEYCODE_F12, 0x58)
         put(KeyEvent.KEYCODE_ENTER, 0x1C); put(KeyEvent.KEYCODE_ESCAPE, 0x01)
+        put(KeyEvent.KEYCODE_DPAD_CENTER, 0x1C)
         put(KeyEvent.KEYCODE_DEL, 0x0E); put(KeyEvent.KEYCODE_TAB, 0x0F); put(KeyEvent.KEYCODE_SPACE, 0x39)
         put(KeyEvent.KEYCODE_MINUS, 0x0C); put(KeyEvent.KEYCODE_EQUALS, 0x0D)
         put(KeyEvent.KEYCODE_LEFT_BRACKET, 0x1A); put(KeyEvent.KEYCODE_RIGHT_BRACKET, 0x1B)
@@ -32,6 +33,11 @@ object KeyMap {
         put(KeyEvent.KEYCODE_ALT_LEFT, 0x38); put(KeyEvent.KEYCODE_ALT_RIGHT, 0x38 or EXT)
         put(KeyEvent.KEYCODE_META_LEFT, 0x5B or EXT); put(KeyEvent.KEYCODE_META_RIGHT, 0x5C or EXT)
         put(KeyEvent.KEYCODE_MENU, 0x5D or EXT)
+        // клавиша Win на части клавиатур приходит как «Поиск» или «Все приложения»
+        put(KeyEvent.KEYCODE_SEARCH, 0x5B or EXT); put(284 /* KEYCODE_ALL_APPS */, 0x5B or EXT)
+        put(KeyEvent.KEYCODE_BREAK, 0x46 or EXT)    // Ctrl+Break
+        put(KeyEvent.KEYCODE_NUMPAD_EQUALS, 0x0D); put(KeyEvent.KEYCODE_NUMPAD_COMMA, 0x53)
+        put(KeyEvent.KEYCODE_ZENKAKU_HANKAKU, 0x29)
         put(KeyEvent.KEYCODE_INSERT, 0x52 or EXT); put(KeyEvent.KEYCODE_FORWARD_DEL, 0x53 or EXT)
         put(KeyEvent.KEYCODE_MOVE_HOME, 0x47 or EXT); put(KeyEvent.KEYCODE_MOVE_END, 0x4F or EXT)
         put(KeyEvent.KEYCODE_PAGE_UP, 0x49 or EXT); put(KeyEvent.KEYCODE_PAGE_DOWN, 0x51 or EXT)
@@ -57,17 +63,17 @@ object KeyMap {
         0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28,
         0x2C, 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35)
 
-    fun fromChar(c: Char): Pair<Int, Boolean>? {
+    fun fromChar(c: Char, russianLayout: Boolean = false): Pair<Int, Boolean>? {
         when (c) {
             ' ' -> return 0x39 to false
             '\n' -> return 0x1C to false
             '\t' -> return 0x0F to false
         }
-        for ((table, shift) in listOf(US to false, US_SHIFT to true, RU to false, RU_SHIFT to true)) {
-            val i = table.indexOf(c)
-            if (i >= 0 && i < usCodes.size) return usCodes[i] to shift
-        }
-        return null
+        // Точка и запятая в ЙЦУКЕН находятся на «/». Та же проблема у многих символов Shift.
+        fun lookup(table: String, shift: Boolean): Pair<Int, Boolean>? =
+            usCodes.getOrNull(table.indexOf(c))?.let { it to shift }
+        return if (russianLayout) lookup(RU, false) ?: lookup(RU_SHIFT, true) ?: lookup(US, false) ?: lookup(US_SHIFT, true)
+        else lookup(US, false) ?: lookup(US_SHIFT, true) ?: lookup(RU, false) ?: lookup(RU_SHIFT, true)
     }
 
     fun bytes(code: Int, down: Boolean): ByteArray {

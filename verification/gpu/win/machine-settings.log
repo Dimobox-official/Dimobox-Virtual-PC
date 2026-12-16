@@ -1,0 +1,13 @@
+PASS multithreading off creates one processor
+PASS HPET absent from ACPI table list
+PASS HPET MMIO disabled
+PASS CPUID hides TSC
+PASS RDTSC raises UD when disabled
+PASS SMP creates four processors
+PASS HPET table and ACPI checksum
+PASS HPET MMIO available
+PASS CPUID advertises TSC
+PASS RDTSC executes
+PASS fast mode uses the software backend when hardware acceleration is disabled
+PASS settings survive save and load
+Machine settings tests: 0 failed

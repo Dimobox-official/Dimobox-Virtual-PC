@@ -1,0 +1,523 @@
+sample 1
+sample 2
+sample 3
+sample 4
+sample 5
+sample 6
+sample 7
+sample 8
+sample 9
+sample 10
+dgpu 3d draws 0 clears 0 dmas 0 presents 0 tris 0
+sample 11
+sample 12
+sample 13
+sample 14
+sample 15
+sample 16
+sample 17
+sample 18
+sample 19
+sample 20
+dgpu 3d draws 0 clears 0 dmas 0 presents 0 tris 0
+sample 21
+sample 22
+sample 23
+sample 24
+sample 25
+sample 26
+sample 27
+sample 28
+sample 29
+sample 30
+dgpu 3d draws 0 clears 0 dmas 0 presents 0 tris 0
+sample 31
+sample 32
+sample 33
+sample 34
+sample 35
+sample 36
+sample 37
+sample 38
+sample 39
+sample 40
+dgpu 3d draws 0 clears 0 dmas 0 presents 0 tris 0
+sample 41
+sample 42
+sample 43
+sample 44
+sample 45
+sample 46
+sample 47
+sample 48
+sample 49
+sample 50
+dgpu 3d draws 0 clears 0 dmas 0 presents 0 tris 0
+sample 51
+sample 52
+sample 53
+sample 54
+sample 55
+sample 56
+sample 57
+sample 58
+sample 59
+sample 60
+dgpu 3d draws 0 clears 0 dmas 0 presents 0 tris 0
+sample 61
+sample 62
+sample 63
+sample 64
+sample 65
+sample 66
+sample 67
+sample 68
+sample 69
+sample 70
+dgpu 3d draws 0 clears 0 dmas 0 presents 0 tris 0
+sample 71
+sample 72
+sample 73
+sample 74
+sample 75
+sample 76
+sample 77
+sample 78
+sample 79
+sample 80
+dgpu 3d draws 0 clears 0 dmas 0 presents 0 tris 0
+sample 81
+sample 82
+sample 83
+sample 84
+sample 85
+sample 86
+sample 87
+sample 88
+sample 89
+sample 90
+dgpu 3d draws 0 clears 0 dmas 0 presents 0 tris 0
+sample 91
+sample 92
+sample 93
+sample 94
+sample 95
+sample 96
+sample 97
+sample 98
+sample 99
+sample 100
+dgpu 3d draws 0 clears 0 dmas 0 presents 0 tris 0
+sample 101
+sample 102
+sample 103
+sample 104
+sample 105
+sample 106
+sample 107
+sample 108
+sample 109
+sample 110
+dgpu 3d draws 0 clears 0 dmas 0 presents 0 tris 0
+sample 111
+sample 112
+sample 113
+sample 114
+sample 115
+sample 116
+sample 117
+sample 118
+sample 119
+sample 120
+dgpu 3d draws 0 clears 0 dmas 0 presents 0 tris 0
+sample 121
+sample 122
+sample 123
+sample 124
+sample 125
+sample 126
+sample 127
+sample 128
+sample 129
+sample 130
+dgpu 3d draws 0 clears 0 dmas 0 presents 0 tris 0
+sample 131
+sample 132
+sample 133
+sample 134
+sample 135
+sample 136
+sample 137
+sample 138
+sample 139
+sample 140
+dgpu 3d draws 0 clears 0 dmas 0 presents 0 tris 0
+sample 141
+sample 142
+sample 143
+sample 144
+sample 145
+sample 146
+sample 147
+sample 148
+sample 149
+sample 150
+dgpu 3d draws 0 clears 0 dmas 0 presents 0 tris 0
+sample 151
+sample 152
+sample 153
+sample 154
+sample 155
+sample 156
+svga3d: GPU Adreno (TM) 840 / OpenGL ES 3.2 
+sample 157
+sample 158
+sample 159
+sample 160
+dgpu 3d draws 0 clears 2 dmas 125 presents 0 tris 0
+sample 161
+sample 162
+dgpu 3d draws 8 presents 0 (total 8/0)
+sample 163
+dgpu 3d draws 10 presents 1 (total 18/1)
+sample 164
+sample 165
+sample 166
+dgpu 3d draws 474 presents 79 (total 492/80)
+sample 167
+dgpu 3d draws 294 presents 49 (total 786/129)
+sample 168
+dgpu 3d draws 60 presents 3 (total 846/132)
+sample 169
+dgpu 3d draws 2199 presents 50 (total 3045/182)
+sample 170
+dgpu 3d draws 1587 presents 37 (total 4632/219)
+dgpu 3d draws 4632 clears 396 dmas 23587 presents 219 tris 1404394
+sample 171
+dgpu 3d draws 1188 presents 27 (total 5820/246)
+sample 172
+dgpu 3d draws 1100 presents 25 (total 6920/271)
+sample 173
+dgpu 3d draws 1296 presents 29 (total 8216/300)
+sample 174
+dgpu 3d draws 1517 presents 34 (total 9733/334)
+sample 175
+dgpu 3d draws 3083 presents 71 (total 12816/405)
+sample 176
+dgpu 3d draws 3080 presents 70 (total 15896/475)
+sample 177
+dgpu 3d draws 3165 presents 71 (total 19061/546)
+sample 178
+dgpu 3d draws 2995 presents 69 (total 22056/615)
+sample 179
+dgpu 3d draws 3124 presents 71 (total 25180/686)
+sample 180
+dgpu 3d draws 2860 presents 65 (total 28040/751)
+dgpu 3d draws 28040 clears 1992 dmas 40079 presents 751 tris 9882346
+sample 181
+dgpu 3d draws 3124 presents 71 (total 31164/822)
+sample 182
+dgpu 3d draws 3124 presents 71 (total 34288/893)
+sample 183
+dgpu 3d draws 2948 presents 67 (total 37236/960)
+sample 184
+dgpu 3d draws 3124 presents 71 (total 40360/1031)
+sample 185
+dgpu 3d draws 3124 presents 71 (total 43484/1102)
+sample 186
+dgpu 3d draws 3124 presents 71 (total 46608/1173)
+sample 187
+dgpu 3d draws 3124 presents 71 (total 49732/1244)
+sample 188
+dgpu 3d draws 2992 presents 68 (total 52724/1312)
+sample 189
+dgpu 3d draws 3033 presents 68 (total 55757/1380)
+sample 190
+dgpu 3d draws 3039 presents 70 (total 58796/1450)
+dgpu 3d draws 58796 clears 4089 dmas 61748 presents 1450 tris 21021610
+sample 191
+dgpu 3d draws 3124 presents 71 (total 61920/1521)
+sample 192
+dgpu 3d draws 3080 presents 70 (total 65000/1591)
+sample 193
+dgpu 3d draws 3124 presents 71 (total 68124/1662)
+sample 194
+dgpu 3d draws 3124 presents 71 (total 71248/1733)
+sample 195
+dgpu 3d draws 3080 presents 70 (total 74328/1803)
+sample 196
+dgpu 3d draws 3121 presents 70 (total 77449/1873)
+sample 197
+dgpu 3d draws 3083 presents 71 (total 80532/1944)
+sample 198
+dgpu 3d draws 3124 presents 71 (total 83656/2015)
+sample 199
+dgpu 3d draws 3080 presents 70 (total 86736/2085)
+sample 200
+dgpu 3d draws 3077 presents 69 (total 89813/2154)
+dgpu 3d draws 89813 clears 6204 dmas 83597 presents 2154 tris 32255184
+sample 201
+dgpu 3d draws 3064 presents 70 (total 92877/2224)
+sample 202
+dgpu 3d draws 3055 presents 70 (total 95932/2294)
+sample 203
+dgpu 3d draws 3036 presents 69 (total 98968/2363)
+sample 204
+dgpu 3d draws 3080 presents 70 (total 102048/2433)
+sample 205
+dgpu 3d draws 3080 presents 70 (total 105128/2503)
+sample 206
+dgpu 3d draws 3080 presents 70 (total 108208/2573)
+sample 207
+dgpu 3d draws 3080 presents 70 (total 111288/2643)
+sample 208
+dgpu 3d draws 3124 presents 71 (total 114412/2714)
+sample 209
+dgpu 3d draws 3036 presents 69 (total 117448/2783)
+sample 210
+dgpu 3d draws 3124 presents 71 (total 120572/2854)
+dgpu 3d draws 120572 clears 8301 dmas 105272 presents 2854 tris 43395754
+sample 211
+dgpu 3d draws 3036 presents 69 (total 123608/2923)
+sample 212
+dgpu 3d draws 3080 presents 70 (total 126688/2993)
+sample 213
+dgpu 3d draws 3080 presents 70 (total 129768/3063)
+sample 214
+dgpu 3d draws 3057 presents 69 (total 132825/3132)
+sample 215
+dgpu 3d draws 3039 presents 69 (total 135864/3201)
+sample 216
+dgpu 3d draws 3053 presents 69 (total 138917/3270)
+sample 217
+dgpu 3d draws 3127 presents 72 (total 142044/3342)
+sample 218
+dgpu 3d draws 3080 presents 70 (total 145124/3412)
+sample 219
+dgpu 3d draws 3124 presents 71 (total 148248/3483)
+sample 220
+dgpu 3d draws 3080 presents 70 (total 151328/3553)
+dgpu 3d draws 151328 clears 10398 dmas 126941 presents 3553 tris 54535018
+sample 221
+dgpu 3d draws 3121 presents 70 (total 154449/3623)
+sample 222
+dgpu 3d draws 3127 presents 72 (total 157576/3695)
+sample 223
+dgpu 3d draws 3168 presents 72 (total 160744/3767)
+sample 224
+dgpu 3d draws 3168 presents 72 (total 163912/3839)
+sample 225
+dgpu 3d draws 3124 presents 71 (total 167036/3910)
+sample 226
+dgpu 3d draws 3080 presents 70 (total 170116/3980)
+sample 227
+dgpu 3d draws 3080 presents 70 (total 173196/4050)
+sample 228
+dgpu 3d draws 3080 presents 70 (total 176276/4120)
+sample 229
+dgpu 3d draws 3124 presents 71 (total 179400/4191)
+sample 230
+dgpu 3d draws 3124 presents 71 (total 182524/4262)
+dgpu 3d draws 182524 clears 12525 dmas 148920 presents 4262 tris 65833642
+sample 231
+dgpu 3d draws 3124 presents 71 (total 185648/4333)
+sample 232
+dgpu 3d draws 3036 presents 69 (total 188684/4402)
+sample 233
+dgpu 3d draws 3080 presents 70 (total 191764/4472)
+sample 234
+dgpu 3d draws 3168 presents 72 (total 194932/4544)
+sample 235
+dgpu 3d draws 3168 presents 72 (total 198100/4616)
+sample 236
+dgpu 3d draws 3036 presents 69 (total 201136/4685)
+sample 237
+dgpu 3d draws 3168 presents 72 (total 204304/4757)
+sample 238
+dgpu 3d draws 3168 presents 72 (total 207472/4829)
+sample 239
+dgpu 3d draws 3124 presents 71 (total 210596/4900)
+sample 240
+dgpu 3d draws 3168 presents 72 (total 213764/4972)
+dgpu 3d draws 213764 clears 14655 dmas 170930 presents 4972 tris 77148202
+sample 241
+dgpu 3d draws 3168 presents 72 (total 216932/5044)
+sample 242
+dgpu 3d draws 3124 presents 71 (total 220056/5115)
+sample 243
+dgpu 3d draws 3120 presents 70 (total 223176/5185)
+sample 244
+dgpu 3d draws 2204 presents 51 (total 225380/5236)
+sample 245
+dgpu 3d draws 2549 presents 57 (total 227929/5293)
+sample 246
+dgpu 3d draws 2684 presents 61 (total 230613/5354)
+sample 247
+dgpu 3d draws 2775 presents 64 (total 233388/5418)
+sample 248
+dgpu 3d draws 2857 presents 64 (total 236245/5482)
+sample 249
+dgpu 3d draws 2203 presents 51 (total 238448/5533)
+sample 250
+dgpu 3d draws 1716 presents 39 (total 240164/5572)
+dgpu 3d draws 240164 clears 16455 dmas 189530 presents 5572 tris 86709802
+sample 251
+dgpu 3d draws 1496 presents 34 (total 241660/5606)
+sample 252
+dgpu 3d draws 1100 presents 25 (total 242760/5631)
+sample 253
+dgpu 3d draws 2137 presents 48 (total 244897/5679)
+sample 254
+dgpu 3d draws 2703 presents 62 (total 247600/5741)
+sample 255
+dgpu 3d draws 1540 presents 35 (total 249140/5776)
+sample 256
+dgpu 3d draws 1083 presents 24 (total 250223/5800)
+sample 257
+dgpu 3d draws 2833 presents 65 (total 253056/5865)
+sample 258
+dgpu 3d draws 3080 presents 70 (total 256136/5935)
+sample 259
+dgpu 3d draws 3080 presents 70 (total 259216/6005)
+sample 260
+dgpu 3d draws 2728 presents 62 (total 261944/6067)
+dgpu 3d draws 261944 clears 17940 dmas 204875 presents 6067 tris 94598122
+sample 261
+dgpu 3d draws 2112 presents 48 (total 264056/6115)
+sample 262
+dgpu 3d draws 2640 presents 60 (total 266696/6175)
+sample 263
+dgpu 3d draws 2860 presents 65 (total 269556/6240)
+sample 264
+dgpu 3d draws 3080 presents 70 (total 272636/6310)
+sample 265
+dgpu 3d draws 2244 presents 51 (total 274880/6361)
+sample 266
+dgpu 3d draws 1892 presents 43 (total 276772/6404)
+sample 267
+dgpu 3d draws 2288 presents 52 (total 279060/6456)
+sample 268
+dgpu 3d draws 1804 presents 41 (total 280864/6497)
+sample 269
+dgpu 3d draws 924 presents 21 (total 281788/6518)
+sample 270
+dgpu 3d draws 1933 presents 43 (total 283721/6561)
+dgpu 3d draws 283721 clears 19425 dmas 220214 presents 6561 tris 102485136
+sample 271
+dgpu 3d draws 2995 presents 69 (total 286716/6630)
+sample 272
+dgpu 3d draws 1936 presents 44 (total 288652/6674)
+sample 273
+dgpu 3d draws 1628 presents 37 (total 290280/6711)
+sample 274
+dgpu 3d draws 1980 presents 45 (total 292260/6756)
+sample 275
+dgpu 3d draws 1980 presents 45 (total 294240/6801)
+sample 276
+dgpu 3d draws 2772 presents 63 (total 297012/6864)
+sample 277
+dgpu 3d draws 2816 presents 64 (total 299828/6928)
+sample 278
+dgpu 3d draws 2813 presents 63 (total 302641/6991)
+sample 279
+dgpu 3d draws 3083 presents 71 (total 305724/7062)
+sample 280
+dgpu 3d draws 3033 presents 68 (total 308757/7130)
+dgpu 3d draws 308757 clears 21132 dmas 237853 presents 7130 tris 111552720
+sample 281
+dgpu 3d draws 2555 presents 59 (total 311312/7189)
+sample 282
+dgpu 3d draws 2945 presents 66 (total 314257/7255)
+sample 283
+dgpu 3d draws 2599 presents 60 (total 316856/7315)
+sample 284
+dgpu 3d draws 2244 presents 51 (total 319100/7366)
+sample 285
+dgpu 3d draws 2816 presents 64 (total 321916/7430)
+sample 286
+dgpu 3d draws 2640 presents 60 (total 324556/7490)
+sample 287
+dgpu 3d draws 2332 presents 53 (total 326888/7543)
+sample 288
+dgpu 3d draws 1672 presents 38 (total 328560/7581)
+sample 289
+dgpu 3d draws 1804 presents 41 (total 330364/7622)
+sample 290
+dgpu 3d draws 1848 presents 42 (total 332212/7664)
+dgpu 3d draws 332212 clears 22731 dmas 254382 presents 7664 tris 120047914
+sample 291
+dgpu 3d draws 1515 presents 34 (total 333727/7698)
+sample 292
+dgpu 3d draws 2354 presents 53 (total 336081/7751)
+sample 293
+dgpu 3d draws 2819 presents 65 (total 338900/7816)
+sample 294
+dgpu 3d draws 2772 presents 63 (total 341672/7879)
+sample 295
+dgpu 3d draws 1892 presents 43 (total 343564/7922)
+sample 296
+dgpu 3d draws 1716 presents 39 (total 345280/7961)
+sample 297
+dgpu 3d draws 2992 presents 68 (total 348272/8029)
+sample 298
+dgpu 3d draws 2904 presents 66 (total 351176/8095)
+sample 299
+dgpu 3d draws 2992 presents 68 (total 354168/8163)
+sample 300
+dgpu 3d draws 2772 presents 63 (total 356940/8226)
+dgpu 3d draws 356940 clears 24417 dmas 271804 presents 8226 tris 129004468
+sample 301
+dgpu 3d draws 2323 presents 54 (total 359263/8280)
+sample 302
+dgpu 3d draws 3079 presents 70 (total 362342/8350)
+sample 303
+dgpu 3d draws 2992 presents 68 (total 365334/8418)
+sample 304
+dgpu 3d draws 3036 presents 69 (total 368370/8487)
+sample 305
+dgpu 3d draws 3124 presents 71 (total 371494/8558)
+sample 306
+dgpu 3d draws 3104 presents 70 (total 374598/8628)
+sample 307
+dgpu 3d draws 3030 presents 71 (total 377628/8699)
+sample 308
+dgpu 3d draws 3079 presents 70 (total 380707/8769)
+sample 309
+dgpu 3d draws 2948 presents 67 (total 383655/8836)
+sample 310
+dgpu 3d draws 3061 presents 69 (total 386716/8905)
+dgpu 3d draws 386716 clears 26457 dmas 292619 presents 8905 tris 139833899
+sample 311
+dgpu 3d draws 3099 presents 71 (total 389815/8976)
+sample 312
+dgpu 3d draws 3124 presents 71 (total 392939/9047)
+sample 313
+dgpu 3d draws 3036 presents 69 (total 395975/9116)
+sample 314
+dgpu 3d draws 2948 presents 67 (total 398923/9183)
+sample 315
+dgpu 3d draws 3099 presents 70 (total 402022/9253)
+sample 316
+dgpu 3d draws 3105 presents 71 (total 405127/9324)
+sample 317
+dgpu 3d draws 2904 presents 66 (total 408031/9390)
+sample 318
+dgpu 3d draws 3077 presents 69 (total 411108/9459)
+sample 319
+dgpu 3d draws 2907 presents 67 (total 414015/9526)
+sample 320
+dgpu 3d draws 2156 presents 49 (total 416171/9575)
+dgpu 3d draws 416171 clears 28464 dmas 313373 presents 9575 tris 150503922
+sample 321
+dgpu 3d draws 2420 presents 55 (total 418591/9630)
+sample 322
+dgpu 3d draws 2860 presents 65 (total 421451/9695)
+sample 323
+dgpu 3d draws 2992 presents 68 (total 424443/9763)
+sample 324
+dgpu 3d draws 2684 presents 61 (total 427127/9824)
+sample 325
+dgpu 3d draws 2552 presents 58 (total 429679/9882)
+dgpu time (ms): commands 24441.80, draw 10644.33, readback 10732.35, dma 151.04
+dgpu output: 9882 presents, 9882 readbacks
+dgpu frame intervals after warmup: p99 48 ms, >16.67 ms 20.4% (1992/9751)

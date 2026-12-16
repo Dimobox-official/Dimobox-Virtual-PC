@@ -1,0 +1,12 @@
+#include <windows.h>
+#include <ntverp.h>
+#define VER_FILETYPE                VFT_DLL
+#define VER_FILESUBTYPE             VFT2_UNKNOWN
+#define VER_FILEDESCRIPTION_STR     "Dimobox GPU display driver"
+#define VER_INTERNALNAME_STR        "dimoboxd.dll"
+#define VER_ORIGINALFILENAME_STR    "dimoboxd.dll"
+#undef VER_COMPANYNAME_STR
+#undef VER_PRODUCTNAME_STR
+#define VER_COMPANYNAME_STR         "Dimobox"
+#define VER_PRODUCTNAME_STR         "Dimobox Guest Additions"
+#include "common.ver"

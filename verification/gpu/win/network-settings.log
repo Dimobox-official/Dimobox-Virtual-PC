@@ -1,0 +1,17 @@
+PASS DNS IPv4 parser
+PASS reject invalid DNS
+PASS parse TCP and UDP rules
+PASS reject duplicate or zero ports
+PASS configured DNS reaches NAT
+PASS TCP and UDP virtual DNS, explicit destination and gateway
+PASS invalid settings disable backend with error
+PASS invalid TAP rejected without fallback to NAT
+PASS bind UDP forwarding port
+PASS UDP forwarded into guest
+PASS UDP reply reaches original host client
+PASS bind TCP forwarding port
+PASS incoming TCP produces SYN to guest
+PASS TCP data delivered to guest after SYN-ACK
+PASS TCP guest reply reaches host client
+PASS None closes forwarding and active connections and drops frames
+Network settings tests: 0 failed

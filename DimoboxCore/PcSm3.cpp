@@ -22,7 +22,7 @@ namespace Sm3
             OpFrc = 19, OpM4x4 = 20, OpM4x3 = 21, OpM3x4 = 22, OpM3x3 = 23, OpM3x2 = 24, OpCall = 25, OpCallNz = 26,
             OpLoop = 27, OpRet = 28, OpEndLoop = 29, OpLabel = 30, OpDcl = 31, OpPow = 32, OpCrs = 33, OpSgn = 34,
             OpAbs = 35, OpNrm = 36, OpSinCos = 37, OpRep = 38, OpEndRep = 39, OpIf = 40, OpIfc = 41, OpElse = 42,
-            OpEndIf = 43, OpBreak = 44, OpBreakC = 45, OpMova = 46, OpDefB = 47, OpDefI = 48, OpTexKill = 65,
+            OpEndIf = 43, OpBreak = 44, OpBreakC = 45, OpMova = 46, OpDefB = 47, OpDefI = 48, OpTexCoord = 64, OpTexKill = 65,
             OpTex = 66, OpExpp = 78, OpLogp = 79, OpCnd = 80, OpDef = 81, OpCmp = 88, OpDp2Add = 90, OpDsx = 91,
             OpDsy = 92, OpTexLdd = 93, OpSetp = 94, OpTexLdl = 95, OpBreakP = 96, OpPhase = 0xFFFD,
             OpComment = 0xFFFE, OpEnd = 0xFFFF,
@@ -67,6 +67,9 @@ namespace Sm3
         minor = version & 0xFF;
         code.clear();
         decls.clear();
+        defF.clear();
+        defI.clear();
+        defB.clear();
 
         std::vector<uint32_t> stack;
         size_t i = 1;
@@ -222,7 +225,8 @@ namespace Sm3
                 }
             }
 
-            // предикат идёт сразу за приёмником; храним в src[3]
+            // texldd занимает все четыре src. Для этой инструкции без
+            // переходов храним в jump выбор каналов p0 и модификатор NOT.
             Param pred;
 
             if (in.predicated && k < len)
@@ -230,14 +234,21 @@ namespace Sm3
                 readSrc(pred);
             }
 
-            while (k < len && in.srcCount < 3)
+            while (k < len && in.srcCount < (op == OpTexLdd ? 4 : 3))
             {
                 readSrc(in.src[in.srcCount++]);
             }
 
             if (in.predicated)
             {
-                in.src[3] = pred;
+                if (in.srcCount == 4) in.jump = pred.swizzle | (uint32_t(pred.modifier) << 8);
+                else in.src[3] = pred;
+            }
+            if (op == OpTexKill && in.srcCount)
+            {
+                // Токен приёмника: 0x0F означает маску xyzw, а не swizzle wwxx.
+                in.src[0].swizzle = 0xE4;
+                in.src[0].modifier = 0;
             }
 
             // переходы ветвлений и циклов
@@ -353,6 +364,7 @@ namespace Sm3
 
             Vec4* Reg(uint8_t type, int i)
             {
+                if (i < 0) return nullptr;
                 switch (type)
                 {
                 case RegTemp: return i < 32 ? &r[i] : nullptr;
@@ -473,13 +485,14 @@ namespace Sm3
 
                 if (in.predicated)
                 {
-                    const Param& p = in.src[3];
+                    uint8_t swizzle = in.srcCount == 4 ? uint8_t(in.jump) : in.src[3].swizzle;
+                    bool invert = in.srcCount == 4 ? (in.jump >> 8) == 13 : in.src[3].modifier == 13;
 
                     for (int c = 0; c < 4; c++)
                     {
-                        bool on = p0[(p.swizzle >> (c * 2)) & 3];
+                        bool on = p0[(swizzle >> (c * 2)) & 3];
 
-                        if (p.modifier == 13)
+                        if (invert)
                         {
                             on = !on;
                         }
@@ -734,6 +747,10 @@ namespace Sm3
                         break;
                     }
 
+                    case OpTexCoord:
+                        if (s.pixel && s.major == 1 && in.srcCount == 1) Write(in, Read(in.src[0]));
+                        break;
+
                     case OpTexKill:
                     {
                         Param p = in.src[0];
@@ -756,6 +773,14 @@ namespace Sm3
 
                     case OpTex: case OpTexLdl: case OpTexLdd:
                     {
+                        // ps_1_1..1_3: tex tN. ps_1_4: texld rN, tM или rM.
+                        // Номер текстуры задаёт приёмник, координаты — источник.
+                        if (s.pixel && s.major == 1 && in.op == OpTex && in.dst.reg < 8)
+                        {
+                            Vec4 uv = in.srcCount ? Read(in.src[0]) : e.t[in.dst.reg];
+                            Write(in, e.sample ? e.sample(e.user, in.dst.reg, uv, 0, 0) : Vec4{0, 0, 0, 1});
+                            break;
+                        }
                         if (!e.sample || in.srcCount < 2)
                         {
                             Write(in, Vec4{ 0, 0, 0, 1 });
@@ -894,5 +919,6 @@ namespace Sm3
     {
         Machine m(s, e);
         m.Execute();
+        if (s.pixel && s.major == 1 && !e.discard) e.oC[0] = m.r[0];
     }
 }

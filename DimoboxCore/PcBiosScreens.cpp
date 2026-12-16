@@ -1,4 +1,5 @@
 ﻿#include "PcBios.h"
+#include "PcState.h"
 #include "PcMachine.h"
 #include "PcShell.h"
 #include "PcGui.h"
@@ -273,6 +274,13 @@ void PcBios::ProceedBoot()
         SetupMouseEnable(false);
     }
 
+    // Явный режим внутренней ОС: рабочий стол без загрузчика на диске.
+    if (m.config.bootOrder == "core")
+    {
+        StartApplet(Applet::Gui);
+        return;
+    }
+
     applet = Applet::None;
 
     SetVideoMode(3, true);
@@ -303,7 +311,7 @@ void PcBios::DrawLogo()
         WriteAt(1, 0, "Processor: Dimobox x86 P6 family + x87 FPU", 0x07);
         WriteAt(3, 0, "Memory Test :", 0x07);
         WriteAt(5, 0, "IDE Primary Master   : " + DiskText(m.hdd[0]), 0x07);
-        WriteAt(6, 0, "IDE Primary Slave    : " + DiskText(m.hdd[1]), 0x07);
+        WriteAt(6, 0, std::string(m.sharedOnPrimary ? "IDE Primary Slave    : " : "IDE Secondary Slave  : ") + DiskText(m.hdd[1]), 0x07);
         WriteAt(7, 0, "IDE Secondary Master : " + (m.cdrom.IsOpen() ? "ATAPI CD/DVD " + FileName(m.cdrom.path) : std::string("ATAPI CD/DVD (empty)")), 0x07);
         WriteAt(8, 0, "Floppy A:            : " + (m.floppy[0].IsOpen() ? FileName(m.floppy[0].path) : std::string("empty")), 0x07);
         WriteAt(10, 0, std::string("Secure Boot          : ") + (m.config.secureBoot ? "Enabled" : "Disabled") +
@@ -664,7 +672,7 @@ std::vector<PcBios::SetupLine> PcBios::SetupLines()
 
         info("", "");
         info("IDE Primary Master", DiskText(m.hdd[0]));
-        info("IDE Primary Slave", DiskText(m.hdd[1]));
+        info(m.sharedOnPrimary ? "IDE Primary Slave" : "IDE Secondary Slave", DiskText(m.hdd[1]));
         info("IDE Secondary Master", m.cdrom.IsOpen() ? "ATAPI CD/DVD: " + FileName(m.cdrom.path) : "ATAPI CD/DVD (empty)");
         info("Floppy A:", m.floppy[0].IsOpen() ? FileName(m.floppy[0].path) : "[Empty]");
         break;
@@ -940,7 +948,8 @@ void PcBios::SetupMouse(uint8_t buttons, int dx, int dy, int wheel)
 }
 
 
-// курсор — инвертированная клетка текста: старая клетка восстанавливается, новая инвертируется
+// курсор — пиксельная стрелка (как «Windows Black» в XP), её рисует вывод кадра (SetupPointer);
+// в видеопамяти ничего не меняется. Прежняя инвертированная клетка (если осталась) восстанавливается
 void PcBios::SetupCursorPaint()
 {
     if (setupCursorDrawn)
@@ -953,8 +962,6 @@ void PcBios::SetupCursorPaint()
     {
         setupCursorRow = setupMouseY / 16;
         setupCursorCol = setupMouseX / 8;
-        m.ram[0xB8000 + (uint32_t)(setupCursorRow * 80 + setupCursorCol) * 2 + 1] ^= 0x77;
-        setupCursorDrawn = true;
     }
 }
 
@@ -1165,6 +1172,63 @@ bool PcBios::SetupAction(int id)
 
     default:
         return false;
+    }
+}
+
+
+// Встроенные экраны восстанавливаются отдельно от памяти гостя.
+void PcBios::SnapshotApplet(PcState& state)
+{
+    uint8_t screen = static_cast<uint8_t>(applet);
+    state.Pod(screen);
+    if (!state.ok || screen > static_cast<uint8_t>(Applet::Gui))
+    {
+        state.ok = false;
+        return;
+    }
+    const Applet saved = static_cast<Applet>(screen);
+    if (saved != Applet::Setup)
+    {
+        if (!state.saving)
+        {
+            // Shell и Gui создают новый сеанс на том же экране.
+            // Для гостевой ОС оставляем процессор и устройства из снимка.
+            if (saved == Applet::None) SetApplet(saved);
+            else StartApplet(saved);
+        }
+        return;
+    }
+
+    PcConfig pending = state.saving && setupConfig ? *setupConfig : m.config;
+    int tab = setupTab, item = setupItem;
+    std::string message = setupMessage;
+    state.Pod(tab);
+    state.Pod(item);
+    state.Str(message);
+    state.Str(pending.bootFirst);
+    state.Str(pending.bootOrder);
+    state.Pod(pending.timeOffset);
+    state.Pod(pending.secureBoot);
+    state.Str(pending.secureDb);
+    state.Str(pending.sataMode);
+    state.Pod(pending.showLogo);
+    state.Pod(pending.numLock);
+    state.Pod(pending.audio);
+    state.Pod(pending.acpi);
+    state.Pod(pending.cpuSse);
+    state.Pod(pending.sound);
+    state.Pod(pending.cpu64);
+    state.Pod(pending.network);
+    state.Str(pending.firmware);
+    state.Pod(pending.postDelayMs);
+    if (!state.saving && state.ok)
+    {
+        StartApplet(Applet::Setup);
+        *setupConfig = std::move(pending);
+        setupTab = std::clamp(tab, 0, 4);
+        setupItem = std::max(0, item);
+        setupMessage = std::move(message);
+        DrawSetup();
     }
 }
 

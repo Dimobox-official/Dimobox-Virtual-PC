@@ -37,9 +37,14 @@ public:
     // часть файла как диск только для чтения (эмуляция дискеты El Torito внутри ISO)
     bool OpenRegion(const std::string& path, uint64_t offset, uint64_t bytes, bool floppy);
 
+    // диск без файла образа (общая папка — виртуальный FAT32, см. PcShared)
+    bool OpenVirtual(std::unique_ptr<PcImageFormat> virtualImage, const std::string& name);
+
+    PcImageFormat* Image() const { return image.get(); }
+
     void Close();
 
-    bool IsOpen() const { return file != nullptr; }
+    bool IsOpen() const { return file != nullptr || image != nullptr; }
 
     bool Read(uint64_t lba, uint32_t count, uint8_t* buffer);
 
@@ -106,6 +111,7 @@ private:
     std::vector<uint64_t> ddiTable;
     uint64_t ddiTableOffset = 0;
     uint32_t ddiBlock = 0;
+    uint32_t ddiCacheBlock = 0, ddiCacheWays = 0;
     std::vector<uint64_t> ddiCacheTags;
     std::vector<uint64_t> ddiCacheUse;
     uint64_t ddiCacheClock = 0;
@@ -142,6 +148,9 @@ public:
 
     // DIMOBOX_DISK_VOLATILE=1 (замеры dimocli): запись в память, файл не меняется — прогоны со снимка повторяемы
     bool volatileWrites = false;
+
+    // носитель только что сменили: int13 AH=16h (линия смены) сообщит гостю, и он перечитает дискету
+    bool changed = false;
 };
 
 

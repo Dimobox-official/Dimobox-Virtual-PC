@@ -6,11 +6,15 @@
 // Темы
 // ------------------------------------------------------------
 
+// внешний вид элементов: свой, «классика» Windows 95 (объёмные рамки), Luna из Windows XP, стекло Windows 7
+enum { StyleModern = 0, StyleClassic = 1, StyleLuna = 2, StyleAero = 3 };
+
 struct UiTheme
 {
     const wchar_t* id;
     const wchar_t* titleEn;
     const wchar_t* titleRu;
+    const wchar_t* titleUk;
     uint32_t bgTop, bgBottom;       // ARGB; для стекла — прозрачные
     uint32_t glowA, glowB;          // световые пятна на фоне
     uint32_t card, cardHover, cardStroke, dock;
@@ -19,20 +23,25 @@ struct UiTheme
     uint32_t onAccent;
     int radius;                     // скругление карточек
     bool glass, mono, scan;
+    int style;
 };
 
 const UiTheme gThemes[] =
 {
-    { L"aurora", L"Aurora", L"Аврора", 0xFF0B0E1E, 0xFF12102A, 0x667C5CFF, 0x5521D4FD, 0xFF171B33, 0xFF20254A, 0x33FFFFFF, 0xF21A1E3C,
+    { L"aurora", L"Aurora", L"Аврора", L"Аврора", 0xFF0B0E1E, 0xFF12102A, 0x667C5CFF, 0x5521D4FD, 0xFF171B33, 0xFF20254A, 0x33FFFFFF, 0xF21A1E3C,
         0xFFF2F4FF, 0xFF9AA2C8, 0xFF7C5CFF, 0xFF21D4FD, 0xFFFFFFFF, 16, false, false, false },
-    { L"sunset", L"Sunset", L"Закат", 0xFF1A0C1F, 0xFF261022, 0x77FF5F6D, 0x55FFC371, 0xFF2A1630, 0xFF3A1D3A, 0x33FFD7B0, 0xF2301A34,
+    { L"sunset", L"Sunset", L"Закат", L"Захід", 0xFF1A0C1F, 0xFF261022, 0x77FF5F6D, 0x55FFC371, 0xFF2A1630, 0xFF3A1D3A, 0x33FFD7B0, 0xF2301A34,
         0xFFFFF4EC, 0xFFCFA8A8, 0xFFFF5F6D, 0xFFFFC371, 0xFF1A0C1F, 22, false, false, false },
-    { L"mint", L"Mint paper", L"Мятная бумага", 0xFFF4F6EE, 0xFFE6EFE6, 0x5548D6A8, 0x44FFD36E, 0xFFFFFFFF, 0xFFFFFFFF, 0x22102820, 0xF8FFFFFF,
+    { L"mint", L"Mint paper", L"Мятная бумага", L"М'ятний папір", 0xFFF4F6EE, 0xFFE6EFE6, 0x5548D6A8, 0x44FFD36E, 0xFFFFFFFF, 0xFFFFFFFF, 0x22102820, 0xF8FFFFFF,
         0xFF15251F, 0xFF62756B, 0xFF00A884, 0xFF38C6D9, 0xFFFFFFFF, 18, false, false, false },
-    { L"crt", L"Terminal", L"Терминал", 0xFF050A06, 0xFF071009, 0x2233FF88, 0x1133FF88, 0xFF0A140D, 0xFF0F2015, 0x6633FF88, 0xF60A140D,
+    { L"crt", L"Terminal", L"Терминал", L"Термінал", 0xFF050A06, 0xFF071009, 0x2233FF88, 0x1133FF88, 0xFF0A140D, 0xFF0F2015, 0x6633FF88, 0xF60A140D,
         0xFF9CFFB8, 0xFF4E9C68, 0xFF33FF88, 0xFF33FF88, 0xFF04100A, 2, false, true, true },
-    { L"aero", L"Aero glass", L"Стекло Aero", 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0xC8FFFFFF, 0xE6FFFFFF, 0x99FFFFFF, 0xD8F4F9FF,
-        0xFF0F2036, 0xFF3E5570, 0xFF2B8FE8, 0xFF58D0F5, 0xFFFFFFFF, 10, true, false, false },
+    { L"aero", L"Aero glass", L"Стекло Aero", L"Скло Aero", 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0xC8FFFFFF, 0xE6FFFFFF, 0x99FFFFFF, 0xD8F4F9FF,
+        0xFF0F2036, 0xFF3E5570, 0xFF2B8FE8, 0xFF58D0F5, 0xFFFFFFFF, 10, true, false, false, StyleAero },
+    { L"win95", L"Windows 95", L"Windows 95", L"Windows 95", 0xFFE0F0F0, 0xFFE0F0F0, 0x00000000, 0x00000000, 0xFFC0C0C0, 0xFFC8C8C8, 0xFF808080, 0xFFC0C0C0,
+        0xFF000000, 0xFF404040, 0xFF000080, 0xFF1084D0, 0xFFFFFFFF, 0, false, false, false, StyleClassic },
+    { L"xp", L"Windows XP", L"Windows XP", L"Windows XP", 0xFF3A78E0, 0xFF9CC2F2, 0x99FFFFFF, 0x00000000, 0xFFFFFFFF, 0xFFF3F7FF, 0xFF7A96DF, 0xFFECE9D8,
+        0xFF0B1F4D, 0xFF4A5A80, 0xFF316AC5, 0xFF5A8EE6, 0xFFFFFFFF, 6, false, false, false, StyleLuna },
 };
 
 const int gThemeCount = (int)(sizeof(gThemes) / sizeof(gThemes[0]));
@@ -66,6 +75,11 @@ bool UiCompositionOn()
 
 bool gAeroEra = false;
 
+// стекло сейчас действительно работает (тема «Aero» и включена композиция DWM); иначе тема рисует небо Windows 7 сама
+bool gGlassLive = false;
+
+bool UiGlass() { return gGlassLive; }
+
 uint32_t UiFormBg();
 
 bool UiIsDark()
@@ -93,12 +107,22 @@ void UiTitleBar(HWND hwnd)
     {
         setAttr(hwnd, 20, &dark, sizeof(dark));
         setAttr(hwnd, 19, &dark, sizeof(dark));
+
+        // Windows 11: цвет заголовка как у Windows 95 / XP (на Windows 10 вызов ничего не делает)
+        int style = Th().style;
+        COLORREF caption = style == StyleLuna ? RGB(0, 84, 227) : style == StyleClassic ? RGB(0, 0, 128) : 0xFFFFFFFF;
+        COLORREF ink = style == StyleLuna || style == StyleClassic ? RGB(255, 255, 255) : 0xFFFFFFFF;
+
+        setAttr(hwnd, 35, &caption, sizeof(caption));
+        setAttr(hwnd, 36, &ink, sizeof(ink));
     }
 }
 
 void UiApplyGlass(HWND hwnd)
 {
-    bool glass = Th().glass;
+    gGlassLive = Th().glass && UiCompositionOn();
+
+    bool glass = gGlassLive;
 
     UiTitleBar(hwnd);
 
@@ -118,13 +142,36 @@ void UiApplyGlass(HWND hwnd)
         extend(hwnd, &margins);
     }
 
+    // Windows 11 22H2+: настоящий акрил системы (на Windows 10 атрибута нет — тогда размытие ниже)
+    bool backdrop = false;
+    typedef HRESULT(WINAPI* SetAttrFn)(HWND, DWORD, const void*, DWORD);
+    SetAttrFn setAttr = (SetAttrFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
+
+    if (setAttr && !gAeroEra)
+    {
+        int type = glass ? 3 : 1;   // 3 — DWMSBT_TRANSIENTWINDOW (акрил), 1 — без подложки
+
+        backdrop = SUCCEEDED(setAttr(hwnd, 38, &type, sizeof(type))) && glass;
+    }
+
+    // Windows 10/11: подпись и значок заголовка на растянутом стекле рисуются с белой подложкой — прячем их,
+    // название и так крупно в шапке. Функция есть с Vista: берём по имени, чтобы программа запускалась на XP
+    typedef HRESULT(WINAPI* ThemeAttrFn)(HWND, int, void*, DWORD);
+    struct { DWORD flags, mask; } caption{ glass && !gAeroEra ? 3u : 0u, 3u };   // 1 — без подписи, 2 — без значка
+    ThemeAttrFn themeAttr = (ThemeAttrFn)GetProcAddress(LoadLibraryW(L"uxtheme.dll"), "SetWindowThemeAttribute");
+
+    if (themeAttr)
+    {
+        themeAttr(hwnd, 1, &caption, sizeof(caption));   // 1 — WTA_NONCLIENT
+    }
+
     // Windows 8 и новее: своего стекла нет, размытие за окном включается иначе. На Win7 функции нет или она не нужна
     typedef BOOL(WINAPI* AccentFn)(HWND, UiCompositionData*);
     AccentFn accent = (AccentFn)GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetWindowCompositionAttribute");
 
     if (accent)
     {
-        UiAccentPolicy policy{ glass ? 3 : 0, 0, 0, 0 };   // 3 — ACCENT_ENABLE_BLURBEHIND
+        UiAccentPolicy policy{ glass && !backdrop ? 3 : 0, 0, 0, 0 };   // 3 — ACCENT_ENABLE_BLURBEHIND
         UiCompositionData data{ 19, &policy, sizeof(policy) };   // 19 — WCA_ACCENT_POLICY
 
         accent(hwnd, &data);
@@ -198,10 +245,10 @@ bool UiWin(const std::wstring& text, const wchar_t* version)
 
 const OsLook* UiDetect(const std::wstring& raw)
 {
-    static const OsLook macos{ "apple", L"macOS", 0xFF5F6368 }, win11{ "win11", L"Windows 11", 0xFFEAF2FB }, win10{ "win10", L"Windows 10", 0xFF0078D4 },
-        win8{ "win10", L"Windows 8", 0xFF2D89EF }, win7{ "winwave", L"Windows 7", 0xFF12395F }, vista{ "winwave", L"Windows Vista", 0xFF1C2B3A },
-        winxp{ "winwave", L"Windows XP", 0xFF1F5FBF }, win2000{ "win9x", L"Windows 2000", 0xFF3A6EA5 }, winme{ "win9x", L"Windows ME", 0xFF2E6E8E },
-        win98{ "win9x", L"Windows 98", 0xFF008080 }, win95{ "win9x", L"Windows 95", 0xFF008080 }, windows{ "win10", L"Windows", 0xFF0078D4 },
+    static const OsLook macos{ "apple", L"macOS", 0xFF5F6368 }, win11{ "win11", L"Windows 11", 0xFFEAF2FB }, win10{ "win10", L"Windows 10", 0xFFE3EEFA },
+        win8{ "win10", L"Windows 8", 0xFFE6F0FB }, win7{ "winwave", L"Windows 7", 0xFFE4ECF6 }, vista{ "winwave", L"Windows Vista", 0xFFE8EAF0 },
+        winxp{ "winwave", L"Windows XP", 0xFFE6F0E2 }, win2000{ "win9x", L"Windows 2000", 0xFFECEBE6 }, winme{ "win9x", L"Windows ME", 0xFFE3EEF0 },
+        win98{ "win9x", L"Windows 98", 0xFFE0F0F0 }, win95{ "win9x", L"Windows 95", 0xFFE0F0F0 }, windows{ "win10", L"Windows", 0xFFE3EEFA },
         arch{ "arch", L"Arch Linux", 0xFF1793D1 }, ubuntu{ "ubuntu", L"Ubuntu", 0xFFE95420 }, debian{ "debian", L"Debian", 0xFFA80030 },
         fedora{ "fedora", L"Fedora", 0xFF294172 }, mint{ "mint", L"Linux Mint", 0xFF69B53F }, manjaro{ "manjaro", L"Manjaro", 0xFF35BF5C },
         android{ "android", L"Android-x86", 0xFF3DDC84 }, linux{ "linux", L"Linux", 0xFFF5C542 }, dos{ "dos", L"MS-DOS", 0xFF111111 };
@@ -340,6 +387,106 @@ void FillAccent(Graphics& g, float x, float y, float w, float h, float r, float 
     g.FillPath(&b, &p);
 }
 
+void Line1(Graphics& g, uint32_t color, float x, float y, float w, float h)
+{
+    SolidBrush b(Col(color));
+    g.FillRectangle(&b, x, y, w, h);
+}
+
+// объёмная рамка Windows 95: выпуклая (кнопка, окно) или вдавленная (поле)
+void Bevel(Graphics& g, float x, float y, float w, float h, bool sunken, uint32_t face = 0xFFC0C0C0)
+{
+    x = floorf(x); y = floorf(y); w = floorf(w); h = floorf(h);
+
+    Line1(g, face, x, y, w, h);
+
+    uint32_t o1 = sunken ? 0xFF808080 : 0xFFDFDFDF, o2 = sunken ? 0xFFFFFFFF : 0xFF000000;
+    uint32_t i1 = sunken ? 0xFF000000 : 0xFFFFFFFF, i2 = sunken ? 0xFFDFDFDF : 0xFF808080;
+
+    Line1(g, o1, x, y, w - 1, 1); Line1(g, o1, x, y, 1, h - 1);
+    Line1(g, o2, x, y + h - 1, w, 1); Line1(g, o2, x + w - 1, y, 1, h);
+    Line1(g, i1, x + 1, y + 1, w - 3, 1); Line1(g, i1, x + 1, y + 1, 1, h - 3);
+    Line1(g, i2, x + 1, y + h - 2, w - 2, 1); Line1(g, i2, x + w - 2, y + 1, 1, h - 2);
+}
+
+// блик стекла Windows 7: светлая верхняя половина
+void Gloss(Graphics& g, float x, float y, float w, float h, float r, float alpha = 1)
+{
+    GraphicsPath p;
+    RoundPath(p, x + 1, y + 1, w - 2, h * 0.5f, std::max(0.0f, r - 1));
+    Gdiplus::LinearGradientBrush b(PointF(0, y), PointF(0, y + h * 0.5f + 1), Col(0xFFFFFFFF, 0.55f * alpha), Col(0xFFFFFFFF, 0.08f * alpha));
+    g.FillPath(&b, &p);
+}
+
+// кнопка по теме; primary — главная (акцент)
+void ThemeButton(Graphics& g, float x, float y, float w, float h, float r, bool primary, float hover, float alpha = 1, bool down = false)
+{
+    const UiTheme& t = Th();
+
+    if (t.style == StyleClassic)
+    {
+        Bevel(g, x, y, w, h, down, Mix(0xFFC0C0C0, 0xFFD4D4D4, hover));
+
+        if (primary)
+        {
+            Pen frame(Col(0xFF000000), 1);
+            g.DrawRectangle(&frame, floorf(x) - 1, floorf(y) - 1, floorf(w) + 1, floorf(h) + 1);
+        }
+
+        return;
+    }
+
+    if (t.style == StyleLuna)
+    {
+        float rr = primary ? Sc(8) : Sc(3);
+        GraphicsPath p;
+        RoundPath(p, x, y, w, h, rr);
+
+        uint32_t top = primary ? 0xFF5BC25B : 0xFFFFFFFF, bottom = primary ? 0xFF2E8B2E : 0xFFE3E1D6;
+
+        if (down) std::swap(top, bottom);
+
+        Gdiplus::LinearGradientBrush b(PointF(0, y), PointF(0, y + h), Col(top, alpha), Col(bottom, alpha));
+        g.FillPath(&b, &p);
+
+        Pen border(Col(primary ? 0xFF1D6B1D : 0xFF003C74, alpha), 1);
+        g.DrawPath(&border, &p);
+
+        if (hover > 0.01f)
+        {
+            StrokeRound(g, x + 1.5f, y + 1.5f, w - 3, h - 3, rr - 1, primary ? 0xFFB6F0A0 : 0xFFF8B330, 2, hover * alpha);
+        }
+
+        return;
+    }
+
+    if (primary)
+    {
+        FillAccent(g, x, y, w, h, r, alpha * (down ? 0.8f : 1.0f));
+    }
+    else
+    {
+        FillRound(g, x, y, w, h, r, t.text, (0.06f + 0.10f * hover + (down ? 0.1f : 0)) * alpha);
+    }
+
+    if (t.style == StyleAero)
+    {
+        Gloss(g, x, y, w, h, r, alpha);
+        StrokeRound(g, x + 0.5f, y + 0.5f, w - 1, h - 1, r, 0xFFFFFFFF, 1, 0.6f * alpha);
+    }
+}
+
+// цвет надписи на такой кнопке
+uint32_t ButtonInk(bool primary)
+{
+    const UiTheme& t = Th();
+
+    if (t.style == StyleClassic) return 0xFF000000;
+    if (t.style == StyleLuna) return primary ? 0xFFFFFFFF : 0xFF000000;
+
+    return primary ? t.onAccent : t.text;
+}
+
 // ------------------------------------------------------------
 // Текст: шрифты по теме
 // ------------------------------------------------------------
@@ -359,16 +506,19 @@ void UiMakeFonts()
 {
     delete gUiFonts.caption; delete gUiFonts.body; delete gUiFonts.bold; delete gUiFonts.title; delete gUiFonts.brand;
 
-    const wchar_t* family = Th().mono ? L"Consolas" : L"Segoe UI";
+    int style = Th().style;
+    const wchar_t* family = Th().mono ? L"Consolas" : style == StyleClassic ? L"Microsoft Sans Serif" : style == StyleLuna ? L"Tahoma" : L"Segoe UI";
     Gdiplus::FontFamily test(family);
     const wchar_t* use = test.IsAvailable() ? family : L"Tahoma";
+    Gdiplus::FontFamily trebuchet(L"Trebuchet MS");
+    const wchar_t* brand = style == StyleLuna && trebuchet.IsAvailable() ? L"Trebuchet MS" : use;
     const Gdiplus::Unit unit = Gdiplus::UnitPixel;
 
     gUiFonts.caption = new Gdiplus::Font(use, Sc(12), Gdiplus::FontStyleRegular, unit);
     gUiFonts.body = new Gdiplus::Font(use, Sc(13.5f), Gdiplus::FontStyleRegular, unit);
     gUiFonts.bold = new Gdiplus::Font(use, Sc(15.5f), Gdiplus::FontStyleBold, unit);
     gUiFonts.title = new Gdiplus::Font(use, Sc(21), Gdiplus::FontStyleBold, unit);
-    gUiFonts.brand = new Gdiplus::Font(use, Sc(25), Gdiplus::FontStyleBold, unit);
+    gUiFonts.brand = new Gdiplus::Font(brand, Sc(25), Gdiplus::FontStyleBold, unit);
 }
 
 void Text(Graphics& g, const std::wstring& s, Gdiplus::Font* font, uint32_t color, float x, float y, float w, float h,
@@ -574,8 +724,8 @@ float gDock = 0, gScroll = 0, gScrollTarget = 0, gContentHeight = 0, gPulse = 0,
 float gStartup = 0;
 int gHoverCard = -1;
 int gHoverId = 0;
-RECT gNewRc{}, gMenuRc{}, gThemeRc{}, gViewRc{};
-float gViewHover = 0;
+RECT gNewRc{}, gMenuRc{}, gThemeRc{}, gViewRc{}, gStoreRc{};
+float gViewHover = 0, gStoreHover = 0;
 bool gTimerOn = false;
 DWORD gLastTick = 0;
 const UINT_PTR UiTimer = 7;
@@ -623,14 +773,16 @@ void UiRenderBackground(int w, int h)
 
     const UiTheme& t = Th();
 
-    if (t.glass)
+    if (UiGlass())
     {
         // матовый слой: на тёмных обоях иначе не прочитать шапку
         g.Clear(Color(120, 255, 255, 255));
         return;
     }
 
-    Gdiplus::LinearGradientBrush back(PointF(0, 0), PointF(0, (REAL)std::max(h, 1)), Col(t.bgTop), Col(t.bgBottom));
+    // «Aero» без DWM (XP, упрощённый стиль Windows 7): небо Windows 7 нарисовано самим
+    uint32_t top = t.glass ? 0xFF8DB9EA : t.bgTop, bottom = t.glass ? 0xFFDDEBFA : t.bgBottom;
+    Gdiplus::LinearGradientBrush back(PointF(0, 0), PointF(0, (REAL)std::max(h, 1)), Col(top), Col(bottom));
 
     g.FillRectangle(&back, 0, 0, w, h);
     g.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
@@ -648,8 +800,17 @@ void UiRenderBackground(int w, int h)
         g.FillPath(&b, &p);
     };
 
-    glow(w * 0.12f, h * 0.05f, w * 0.55f, h * 0.7f, t.glowA);
-    glow(w * 0.95f, h * 0.9f, w * 0.6f, h * 0.75f, t.glowB);
+    glow(w * 0.12f, h * 0.05f, w * 0.55f, h * 0.7f, t.glass ? 0xAAFFFFFF : t.glowA);
+    glow(w * 0.95f, h * 0.9f, w * 0.6f, h * 0.75f, t.glass ? 0x6658D0F5 : t.glowB);
+
+    // XP: зелёный холм под небом, как на обоях по умолчанию
+    if (t.style == StyleLuna)
+    {
+        GraphicsPath hill;
+        hill.AddEllipse(-w * 0.35f, h * 0.62f, w * 1.6f, h * 0.9f);
+        Gdiplus::LinearGradientBrush grass(PointF(0, h * 0.62f), PointF(0, (REAL)h), Col(0xFF6DB33F), Col(0xFF2F7A1E));
+        g.FillPath(&grass, &hill);
+    }
 
     // строки развёртки: своё лицо темы «Терминал»
     if (t.scan)
@@ -815,9 +976,12 @@ void UiPaintFrame(Graphics& g, int w, int h)
 {
     const UiTheme& t = Th();
 
-    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    g.SetTextRenderingHint(t.glass ? Gdiplus::TextRenderingHintAntiAlias : Gdiplus::TextRenderingHintClearTypeGridFit);
-    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    bool classic = t.style == StyleClassic, luna = t.style == StyleLuna;
+
+    g.SetSmoothingMode(classic ? Gdiplus::SmoothingModeNone : Gdiplus::SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(UiGlass() ? Gdiplus::TextRenderingHintAntiAlias : classic ? Gdiplus::TextRenderingHintSingleBitPerPixelGridFit :
+        Gdiplus::TextRenderingHintClearTypeGridFit);
+    g.SetPixelOffsetMode(classic ? Gdiplus::PixelOffsetModeNone : Gdiplus::PixelOffsetModeHalf);
 
     float dockH = Sc(DockH) * EaseOut(gDock);
     float listBottom = h - dockH;
@@ -847,15 +1011,48 @@ void UiPaintFrame(Graphics& g, int w, int h)
         int state = VmState(vm);
         float r = (float)t.radius * gScale;
 
-        // тень приподнятой карточки
-        if (c.hover > 0.01f && !t.glass)
+        if (classic)
         {
-            FillRound(g, x + Sc(2), y + Sc(7), cw - Sc(4), Sc(CardH), r, 0xFF000000, 0.22f * c.hover * appear);
+            Bevel(g, x, y, cw, Sc(CardH), false, Mix(t.card, t.cardHover, c.hover));
+
+            if (c.select > 0.5f)
+            {
+                Pen pen(Col(0xFF000080), Sc(2));
+                g.DrawRectangle(&pen, floorf(x + Sc(4)), floorf(y + Sc(4)), floorf(cw - Sc(8)), floorf(Sc(CardH) - Sc(8)));
+            }
+        }
+        else if (luna)
+        {
+            GraphicsPath card;
+            RoundPath(card, x, y, cw, Sc(CardH), r);
+            Gdiplus::LinearGradientBrush fill(PointF(0, y), PointF(0, y + Sc(CardH)), Col(Mix(0xFFFFFFFF, 0xFFFFF6DC, c.hover), appear), Col(0xFFD6DFF7, appear));
+            g.FillPath(&fill, &card);
+
+            bool picked = c.select > 0.5f;
+            Pen pen(Col(picked ? 0xFF316AC5 : c.hover > 0.3f ? 0xFFF8B330 : t.cardStroke, appear), picked ? Sc(2.2f) : Sc(1.2f));
+            g.DrawPath(&pen, &card);
+        }
+        else
+        {
+            // тень приподнятой карточки
+            if (c.hover > 0.01f && !UiGlass())
+            {
+                FillRound(g, x + Sc(2), y + Sc(7), cw - Sc(4), Sc(CardH), r, 0xFF000000, 0.22f * c.hover * appear);
+            }
+
+            FillRound(g, x, y, cw, Sc(CardH), r, Mix(t.card, t.cardHover, c.hover), appear);
+
+            if (t.style == StyleAero)
+            {
+                Gloss(g, x, y, cw, Sc(CardH) * 0.6f, r, appear * 0.7f);
+            }
         }
 
-        FillRound(g, x, y, cw, Sc(CardH), r, Mix(t.card, t.cardHover, c.hover), appear);
-
-        if (c.select > 0.01f)
+        if (classic || luna)
+        {
+            // рамка уже нарисована
+        }
+        else if (c.select > 0.01f)
         {
             GraphicsPath border;
             RoundPath(border, x, y, cw, Sc(CardH), r);
@@ -940,7 +1137,20 @@ void UiPaintFrame(Graphics& g, int w, int h)
 
             float cwid = std::min(TextWidth(g, chip, gUiFonts.caption) + Sc(18), room);
 
-            FillRound(g, chipX, chipY, cwid, Sc(26), Sc(9.0f) * (t.radius < 4 ? 0.2f : 1.0f), t.text, 0.08f * appear);
+            if (classic)
+            {
+                Bevel(g, chipX, chipY, cwid, Sc(26), true, 0xFFFFFFFF);
+            }
+            else if (luna)
+            {
+                FillRound(g, chipX, chipY, cwid, Sc(26), Sc(3), 0xFFFFFFFF, appear);
+                StrokeRound(g, chipX, chipY, cwid, Sc(26), Sc(3), 0xFF9DB0DC, 1, appear);
+            }
+            else
+            {
+                FillRound(g, chipX, chipY, cwid, Sc(26), Sc(9.0f) * (t.radius < 4 ? 0.2f : 1.0f), t.text, 0.08f * appear);
+            }
+
             Text(g, chip, gUiFonts.caption, t.dim, chipX + Sc(9), chipY, cwid - Sc(16), Sc(26), Gdiplus::StringAlignmentNear, appear);
             chipX += cwid + Sc(8);
         }
@@ -954,24 +1164,47 @@ void UiPaintFrame(Graphics& g, int w, int h)
         float a = EaseOut(gStartup);
         float size = Sc(110);
 
+        // Windows 95: надписи прямо на бирюзовом «рабочем столе» — белые
+        uint32_t ink = classic ? 0xFFFFFFFF : t.text, inkDim = classic ? 0xFFE8E8E8 : luna ? 0xFF1A2E5A : t.dim;
+
         DrawCube(g, w / 2.0f - size / 2, h * 0.28f - (1 - a) * Sc(14), size, a);
-        Text(g, Tx(L"Your first machine is one click away", L"Первая машина — в один клик", L"Перша машина — в один клік"), gUiFonts.title, t.text, 0, h * 0.28f + size + Sc(14), (REAL)w, Sc(36), Gdiplus::StringAlignmentCenter, a);
-        Text(g, Tx(L"Press “New machine”: Windows, Linux or DOS", L"Нажмите «Новая машина»: Windows, Linux или DOS", L"Натисніть «Нова машина»: Windows, Linux або DOS"), gUiFonts.body, t.dim, 0, h * 0.28f + size + Sc(52), (REAL)w, Sc(26), Gdiplus::StringAlignmentCenter, a);
+        Text(g, Tx(L"Your first machine is one click away", L"Первая машина — в один клик", L"Перша машина — в один клік"), gUiFonts.title, ink, 0, h * 0.28f + size + Sc(14), (REAL)w, Sc(36), Gdiplus::StringAlignmentCenter, a);
+        Text(g, Tx(L"Press “New machine”: Windows, Linux or DOS", L"Нажмите «Новая машина»: Windows, Linux или DOS", L"Натисніть «Нова машина»: Windows, Linux або DOS"), gUiFonts.body, inkDim, 0, h * 0.28f + size + Sc(52), (REAL)w, Sc(26), Gdiplus::StringAlignmentCenter, a);
     }
 
-    // шапка
-    if (!t.glass)
+    // шапка: у Windows 95 и XP — заголовок окна их цветом
+    float barH = Sc(HeaderH) - Sc(6);
+    uint32_t brandInk = t.text, brandDim = t.dim;
+
+    if (classic)
     {
-        Gdiplus::LinearGradientBrush fade(PointF(0, Sc(HeaderH) - Sc(10)), PointF(0, Sc(HeaderH) + Sc(14)), Col(t.bgTop), Col(t.bgTop, 0));
-        g.FillRectangle(&fade, 0.0f, Sc(HeaderH) - Sc(10), (REAL)w, Sc(24));
+        Gdiplus::LinearGradientBrush bar(PointF(0, 0), PointF((REAL)std::max(w, 1), 0), Col(0xFF000080), Col(0xFF1084D0));
+        g.FillRectangle(&bar, 0.0f, 0.0f, (REAL)w, barH);
+        brandInk = 0xFFFFFFFF;
+        brandDim = 0xFFC8D4FF;
     }
+    else if (luna)
+    {
+        Gdiplus::LinearGradientBrush bar(PointF(0, 0), PointF(0, barH), Col(0xFF3D95FF), Col(0xFF0050D8));
+        g.FillRectangle(&bar, 0.0f, 0.0f, (REAL)w, barH);
+        Line1(g, 0x88FFFFFF, 0, 0, (float)w, 1);
+        Line1(g, 0xFF003C9C, 0, barH - 1, (float)w, 1);
+        brandInk = 0xFFFFFFFF;
+        brandDim = 0xFFD6E4FF;
+    }
+    else if (!UiGlass())
+    {
+        uint32_t top = t.glass ? 0xFF8DB9EA : t.bgTop;
+        Gdiplus::LinearGradientBrush fade(PointF(0, Sc(HeaderH) - Sc(10)), PointF(0, Sc(HeaderH) + Sc(14)), Col(top), Col(top, 0));
+        g.FillRectangle(&fade, 0.0f, Sc(HeaderH) - Sc(10), (REAL)w, Sc(24));
 
-    SolidBrush headerFill(Col(t.bgTop, t.glass ? 0.0f : 1.0f));
-    if (!t.glass) g.FillRectangle(&headerFill, 0.0f, 0.0f, (REAL)w, Sc(HeaderH) - Sc(10));
+        SolidBrush headerFill(Col(top));
+        g.FillRectangle(&headerFill, 0.0f, 0.0f, (REAL)w, Sc(HeaderH) - Sc(10));
+    }
 
     DrawCube(g, Sc(24), Sc(16), Sc(40));
-    Text(g, L"Dimobox", gUiFonts.brand, t.text, Sc(74), Sc(10), Sc(200), Sc(36));
-    Text(g, Tx(L"your machines, your way", L"твои машины, по-твоему", L"твої машини, по-твоєму"), gUiFonts.caption, t.dim, Sc(75), Sc(42), Sc(240), Sc(18));
+    Text(g, L"Dimobox Virtual PC", gUiFonts.brand, brandInk, Sc(74), Sc(10), Sc(360), Sc(36));
+    Text(g, Tx(L"your machines, your way", L"твои машины, по-твоему", L"твої машини, по-твоєму"), gUiFonts.caption, brandDim, Sc(75), Sc(42), Sc(240), Sc(18));
 
     // кнопки шапки справа налево
     float bx = (float)w - Sc(24);
@@ -982,14 +1215,15 @@ void UiPaintFrame(Graphics& g, int w, int h)
     {
         bx -= width;
         rc = { (LONG)bx, (LONG)by, (LONG)(bx + width), (LONG)(by + bh) };
-        FillRound(g, bx, by, width, bh, std::min(Sc(13), (float)t.radius * gScale), t.text, 0.06f + 0.10f * hover);
-        Text(g, label, gUiFonts.body, t.text, bx, by, width, bh, Gdiplus::StringAlignmentCenter);
+        ThemeButton(g, bx, by, width, bh, std::min(Sc(13), (float)t.radius * gScale), false, hover);
+        Text(g, label, gUiFonts.body, ButtonInk(false), bx, by, width, bh, Gdiplus::StringAlignmentCenter);
         bx -= Sc(10);
     };
 
     ghost(gMenuRc, gMenuHover, Tx(L"Menu", L"Меню"), Sc(78));
     ghost(gThemeRc, gThemeHover, Tx(L"Theme", L"Тема"), Sc(78));
     ghost(gViewRc, gViewHover, Tx(L"View", L"Вид"), Sc(66));
+    ghost(gStoreRc, gStoreHover, Tx(L"OS store", L"Магазин ОС", L"Магазин ОС"), Sc(108));
 
     // главная кнопка
     {
@@ -999,14 +1233,14 @@ void UiPaintFrame(Graphics& g, int w, int h)
         bx -= width;
         gNewRc = { (LONG)bx, (LONG)by, (LONG)(bx + width), (LONG)(by + bh) };
 
-        if (gNewHover > 0.01f && !t.glass)
+        if (gNewHover > 0.01f && !UiGlass() && !classic && !luna)
         {
             FillAccent(g, bx - Sc(3), by - Sc(3), width + Sc(6), bh + Sc(6), Sc(16), 0.28f * gNewHover);
         }
 
-        FillAccent(g, bx, by, width, bh, std::min(Sc(13), (float)t.radius * gScale));
-        DrawActionIcon(g, IdNew, bx + Sc(13), by + Sc(10), Sc(22), t.onAccent, 1);
-        Text(g, label, gUiFonts.bold, t.onAccent, bx + Sc(38), by, width - Sc(44), bh);
+        ThemeButton(g, bx, by, width, bh, std::min(Sc(13), (float)t.radius * gScale), true, gNewHover);
+        DrawActionIcon(g, IdNew, bx + Sc(13), by + Sc(10), Sc(22), ButtonInk(true), 1);
+        Text(g, label, gUiFonts.bold, ButtonInk(true), bx + Sc(38), by, width - Sc(44), bh);
     }
 
     // полоса прокрутки
@@ -1031,8 +1265,25 @@ void UiPaintFrame(Graphics& g, int w, int h)
         float margin = Sc(16);
         float r = (float)t.radius * gScale + Sc(4);
 
-        FillRound(g, margin, dy, w - margin * 2, Sc(DockH) - Sc(16), r, t.dock);
-        StrokeRound(g, margin, dy, w - margin * 2, Sc(DockH) - Sc(16), r, t.cardStroke, 1);
+        if (classic)
+        {
+            Bevel(g, margin, dy, w - margin * 2, Sc(DockH) - Sc(16), false, t.dock);
+        }
+        else if (luna)
+        {
+            FillRound(g, margin, dy, w - margin * 2, Sc(DockH) - Sc(16), Sc(8), t.dock);
+            StrokeRound(g, margin, dy, w - margin * 2, Sc(DockH) - Sc(16), Sc(8), 0xFF0A50D0, Sc(2));
+        }
+        else
+        {
+            FillRound(g, margin, dy, w - margin * 2, Sc(DockH) - Sc(16), r, t.dock);
+            StrokeRound(g, margin, dy, w - margin * 2, Sc(DockH) - Sc(16), r, t.cardStroke, 1);
+
+            if (t.style == StyleAero)
+            {
+                Gloss(g, margin, dy, w - margin * 2, Sc(DockH) - Sc(16), r, 0.6f);
+            }
+        }
 
         float tile = Sc(62);
 
@@ -1058,6 +1309,13 @@ void UiPaintFrame(Graphics& g, int w, int h)
         if (infoW > 0)
         {
             std::wstring line = UiMemory(vm.config.ramMb);
+            if (vm.config.IsPc() && vm.config.isaOnly) line += L"  ·  ISA";
+            if (vm.config.IsPc() && vm.config.scsi)
+            {
+                int count = 0;
+                for (const auto& image : vm.config.scsiImages) if (!image.empty()) ++count;
+                line += L"  ·  SCSI (" + std::to_wstring(count) + L"/7)";
+            }
 
             if (!vm.config.hdd.empty()) line += L"  ·  " + UiFileName(vm.config.hdd);
             if (!vm.config.cdrom.empty()) line += L"  ·  " + UiFileName(vm.config.cdrom);
@@ -1084,17 +1342,17 @@ void UiPaintFrame(Graphics& g, int w, int h)
 
             if (primary && enabled)
             {
-                FillAccent(g, px, py, bw, ph, radius);
-                DrawActionIcon(g, b.id, px + Sc(14), py + ph / 2 - Sc(13), Sc(26), t.onAccent, 1);
-                Text(g, Tx(b.en, b.ru, b.uk), gUiFonts.bold, t.onAccent, px + Sc(42), py, bw - Sc(46), ph);
+                ThemeButton(g, px, py, bw, ph, radius, true, b.hover);
+                DrawActionIcon(g, b.id, px + Sc(14), py + ph / 2 - Sc(13), Sc(26), ButtonInk(true), 1);
+                Text(g, Tx(b.en, b.ru, b.uk), gUiFonts.bold, ButtonInk(true), px + Sc(42), py, bw - Sc(46), ph);
             }
             else
             {
                 float alpha = enabled ? 1.0f : 0.32f;
 
-                FillRound(g, px, py, bw, ph, radius, t.text, (0.05f + 0.11f * b.hover) * (enabled ? 1 : 0.5f));
-                DrawActionIcon(g, b.id, px + bw / 2 - Sc(11), py + Sc(10), Sc(22), b.id == IdDelete && enabled ? 0xFFFF5F6D : t.text, alpha);
-                Text(g, Tx(b.en, b.ru, b.uk), gUiFonts.caption, t.text, px, py + ph - Sc(26), bw, Sc(20), Gdiplus::StringAlignmentCenter, alpha);
+                ThemeButton(g, px, py, bw, ph, radius, false, b.hover, enabled || classic ? 1.0f : 0.5f);
+                DrawActionIcon(g, b.id, px + bw / 2 - Sc(11), py + Sc(10), Sc(22), b.id == IdDelete && enabled ? 0xFFE0303A : ButtonInk(false), alpha);
+                Text(g, Tx(b.en, b.ru, b.uk), gUiFonts.caption, ButtonInk(false), px, py + ph - Sc(26), bw, Sc(20), Gdiplus::StringAlignmentCenter, alpha);
             }
 
             px += bw + Sc(6);
@@ -1248,6 +1506,7 @@ void UiTick(HWND hwnd)
     Approach(gMenuHover, gHoverId == 1 ? 1.0f : 0.0f, dt, 16, busy);
     Approach(gThemeHover, gHoverId == 2 ? 1.0f : 0.0f, dt, 16, busy);
     Approach(gViewHover, gHoverId == 3 ? 1.0f : 0.0f, dt, 16, busy);
+    Approach(gStoreHover, gHoverId == 4 ? 1.0f : 0.0f, dt, 16, busy);
 
     if (UiAnyRunning())
     {
@@ -1310,6 +1569,7 @@ void UiInit(HWND hwnd)
     }
 
     gAeroEra = version.dwMajorVersion == 6 && version.dwMinorVersion <= 1;
+    bool xpEra = version.dwMajorVersion == 5;
 
     // тема: сохранённая; иначе на Vista и 7 со стеклом — стекло
     int theme = -1;
@@ -1344,15 +1604,10 @@ void UiInit(HWND hwnd)
         for (int i = 0; i < gThemeCount; i++)
         {
             if (gAeroEra && UiCompositionOn() && gThemes[i].glass) theme = i;
+            if (xpEra && wcscmp(gThemes[i].id, L"xp") == 0) theme = i;
         }
 
         if (theme < 0) theme = 0;
-    }
-
-    // стекло без композиции не работает
-    if (gThemes[theme].glass && !UiCompositionOn())
-    {
-        theme = 0;
     }
 
     gThemeIndex = theme;
@@ -1366,13 +1621,12 @@ void UiInit(HWND hwnd)
 void UiThemeMenu(HWND hwnd)
 {
     HMENU menu = CreatePopupMenu();
-    bool glass = UiCompositionOn();
 
     for (int i = 0; i < gThemeCount; i++)
     {
-        UINT flags = MF_STRING | (i == gThemeIndex ? MF_CHECKED : 0) | (gThemes[i].glass && !glass ? MF_GRAYED : 0);
+        UINT flags = MF_STRING | (i == gThemeIndex ? MF_CHECKED : 0);
 
-        AppendMenuW(menu, flags, 1000 + i, Tx(gThemes[i].titleEn, gThemes[i].titleRu));
+        AppendMenuW(menu, flags, 1000 + i, Tx(gThemes[i].titleEn, gThemes[i].titleRu, gThemes[i].titleUk));
     }
 
     POINT p{ gThemeRc.left, gThemeRc.bottom };
@@ -1523,6 +1777,7 @@ int UiHitId(int x, int y, const RECT& client)
     if (PtInRect(&gMenuRc, p)) return 1;
     if (PtInRect(&gThemeRc, p)) return 2;
     if (PtInRect(&gViewRc, p)) return 3;
+    if (PtInRect(&gStoreRc, p)) return 4;
 
     for (const UiButton& b : gDockButtons)
     {
@@ -1573,6 +1828,7 @@ void UiClick(HWND hwnd, int x, int y, bool twice)
     if (id == 1) { UiMainMenu(hwnd); return; }
     if (id == 2) { UiThemeMenu(hwnd); return; }
     if (id == 3) { UiViewMenu(hwnd); return; }
+    if (id == 4) { StoreWindow(hwnd); UiWake(hwnd); return; }
 
     if (id != 0)
     {
@@ -1701,6 +1957,9 @@ uint32_t UiFormBg()
 {
     const UiTheme& t = Th();
 
+    if (t.style == StyleClassic) return 0xFFC0C0C0;
+    if (t.style == StyleLuna) return 0xFFECE9D8;
+
     return t.glass ? 0xFFF6FAFF : 0xFF000000 | Mix(t.bgTop, t.card, 0.55f);
 }
 
@@ -1716,8 +1975,8 @@ COLORREF UiRef(uint32_t c)
 
 LRESULT UiFormColor(HDC dc, bool field)
 {
-    static HBRUSH brushes[2][8];
-    int theme = gThemeIndex & 7;
+    static HBRUSH brushes[2][16];
+    int theme = gThemeIndex & 15;
     uint32_t color = field ? UiFormField() : UiFormBg();
 
     if (!brushes[field][theme])
@@ -1747,6 +2006,16 @@ void UiFormSetup(HWND form)
         {
             extend(form, &margins);
         }
+    }
+
+    // Windows 95: и стандартные кнопки, списки и поля — в классическом виде
+    if (Th().style == StyleClassic)
+    {
+        EnumChildWindows(form, [](HWND child, LPARAM) -> BOOL
+            {
+                SetWindowTheme(child, L"", L"");
+                return TRUE;
+            }, 0);
     }
 
     if (!UiIsDark())
@@ -1785,7 +2054,7 @@ int UiFormRailHit(int x, int y)
 
     int page = (int)((y - Sc(RailTop)) / Sc(RailItem));
 
-    return page < 5 ? page : -1;
+    return page < 7 ? page : -1;
 }
 
 void UiFormPaint(HWND form, int page, float pill, const std::wstring& title)
@@ -1839,6 +2108,18 @@ void UiFormPaint(HWND form, int page, float pill, const std::wstring& title)
 
                 g.FillRectangle(&back, 0.0f, 0.0f, rail, (REAL)r.bottom);
             }
+            else if (t.style == StyleClassic)
+            {
+                Line1(g, 0xFF808080, rail - 2, 0, 1, (float)r.bottom);
+                Line1(g, 0xFFFFFFFF, rail - 1, 0, 1, (float)r.bottom);
+            }
+            else if (t.style == StyleLuna)
+            {
+                // как панель задач в папках XP
+                Gdiplus::LinearGradientBrush back(PointF(0, 0), PointF(0, (REAL)r.bottom), Col(0xFFDDE7FA), Col(0xFFB9CDF2));
+
+                g.FillRectangle(&back, 0.0f, 0.0f, rail, (REAL)r.bottom);
+            }
             else
             {
                 Gdiplus::LinearGradientBrush back(PointF(0, 0), PointF(0, (REAL)r.bottom), Col(t.bgTop), Col(t.bgBottom));
@@ -1856,9 +2137,9 @@ void UiFormPaint(HWND form, int page, float pill, const std::wstring& title)
 
             FillAccent(g, Sc(10), py + Sc(3), rail - Sc(20), Sc(RailItem) - Sc(6), radius);
 
-            const wchar_t* names[5] = { L"General", L"System", L"Display", L"Storage", L"BIOS" };
+            const wchar_t* names[7] = { L"General", L"System", L"Display", L"Storage", L"BIOS", L"Network", L"Compatibility" };
 
-            for (int i = 0; i < 5; i++)
+            for (int i = 0; i < 7; i++)
             {
                 float closeness = std::clamp(1.0f - fabs(pill - i), 0.0f, 1.0f);
 
@@ -1901,21 +2182,33 @@ void UiFormButton(const DRAWITEMSTRUCT* item)
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
 
-        if (primary)
+        if (t.style == StyleClassic || t.style == StyleLuna)
         {
-            FillAccent(g, 0.5f, 0.5f, w - 1, h - 1, radius, disabled ? 0.4f : down ? 0.8f : 1.0f);
+            float inset = t.style == StyleClassic ? 1.0f : 0.5f;
+
+            g.SetSmoothingMode(t.style == StyleClassic ? Gdiplus::SmoothingModeNone : Gdiplus::SmoothingModeAntiAlias);
+            ThemeButton(g, inset, inset, w - inset * 2, h - inset * 2, radius, primary, 0, disabled ? 0.6f : 1.0f, down);
         }
         else
         {
-            FillRound(g, 0.5f, 0.5f, w - 1, h - 1, radius, t.text, down ? 0.2f : 0.1f);
+            ThemeButton(g, 0.5f, 0.5f, w - 1, h - 1, radius, primary, 0.4f, disabled ? 0.4f : 1.0f, down);
         }
 
         if (focus && !primary)
         {
-            StrokeRound(g, 1, 1, w - 2, h - 2, radius, t.accentA, 1.5f);
+            if (t.style == StyleClassic)
+            {
+                Pen dots(Col(0xFF000000), 1);
+                dots.SetDashStyle(Gdiplus::DashStyleDot);
+                g.DrawRectangle(&dots, 4.0f, 4.0f, w - 9, h - 9);
+            }
+            else
+            {
+                StrokeRound(g, 1, 1, w - 2, h - 2, radius, t.style == StyleLuna ? 0xFF7DA2CE : t.accentA, 1.5f);
+            }
         }
 
-        Text(g, text, primary ? gUiFonts.bold : gUiFonts.caption, primary ? t.onAccent : t.text, 0, 0, w, h, Gdiplus::StringAlignmentCenter, disabled ? 0.45f : 1.0f);
+        Text(g, text, primary ? gUiFonts.bold : gUiFonts.caption, ButtonInk(primary), 0, 0, w, h, Gdiplus::StringAlignmentCenter, disabled ? 0.45f : 1.0f);
     }
 
     Graphics out(item->hDC);

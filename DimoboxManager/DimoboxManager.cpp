@@ -1,4 +1,5 @@
-﻿// DimoboxManager: менеджер виртуальных машин для Windows (в духе VirtualBox / VMware).
+﻿#include "../DimoboxCore/PcTap.h"
+// DimoboxManager: менеджер виртуальных машин для Windows (в духе VirtualBox / VMware).
 //
 //   Список ВМ (папки в VMs рядом с программой): имя, тип, состояние, память, диски.
 //   Создание, настройки, клонирование, удаление ВМ.
@@ -17,6 +18,8 @@
 #include <shlobj.h>
 #include <gdiplus.h>
 #include <uxtheme.h>
+#include <winhttp.h>
+#include <bcrypt.h>
 #include <cwctype>
 #include <cstdint>
 
@@ -26,6 +29,11 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -86,10 +94,10 @@ namespace
     {
         IdLanguageBase = 900,
         IdNew = 201, IdSettings, IdStart, IdPause, IdReset, IdPowerOff, IdClone, IdDelete, IdRefresh, IdShutdown = 290,
-        IdOpenFolder, IdCreateDisk, IdDemoFloppy, IdDemoIso, IdSelfTest, IdShortcuts, IdAbout, IdExit, IdGuide,
+        IdOpenFolder, IdCreateDisk, IdDemoFloppy, IdDemoIso, IdSelfTest, IdShortcuts, IdAbout, IdExit, IdGuide, IdStore, IdCoreApps,
         IdFormOk = 301, IdFormCancel, IdMachine, IdBrowseFloppy, IdBrowseHdd, IdBrowseCd,
         IdEjectFloppy, IdEjectCd, IdDiskBrowse, IdTabs, IdBrowseBios, IdClearBios, IdForgetKeys, IdHostClock, IdBrowseLogo,
-        IdGuestIso = 390,
+        IdGuestIso = 390, IdLegacyStorage,
         IdVmList = 400, IdPreset, IdFirmware, IdBrowseUefi, IdBrowseShared, IdClearShared, IdEnableHv
     };
 
@@ -1147,7 +1155,7 @@ namespace
                 { L"Base memory", SizeText(c.ramMb) + (c.ramMb > 3072 ? L" (above 3 GB needs PAE in the guest)" : L"") },
                 { L"Processor", std::wstring(c.x64 ? L"Dimobox x86-64 (long mode, PAE, NX, x87" : L"Dimobox x86 P6 (PAE, NX, SYSENTER, x87") + (c.sse ? L", SSE2)" : L")") },
                 { L"Boot order", BootName(order[0]) + L", " + BootName(order[1]) + L", " + BootName(order[2]) },
-                { L"Chipset", c.acpi ? L"440FX + PIIX4, ACPI, APIC, HPET" : L"440FX + PIIX4, HPET, no ACPI" } });
+                { L"Chipset", c.acpi ? (c.hpetEnabled ? L"440FX + PIIX4, ACPI, APIC, HPET" : L"440FX + PIIX4, ACPI, APIC") : (c.hpetEnabled ? L"440FX + PIIX4, HPET, no ACPI" : L"440FX + PIIX4, no ACPI / HPET") } });
 
             place(RGB(230, 150, 20), L"Storage", {
                 { L"Controller", c.sataMode == "ahci" ? L"SATA AHCI (ICH9), CD on IDE" : L"IDE (PIIX4)" },
@@ -1183,7 +1191,7 @@ namespace
         {
             place(RGB(30, 150, 160), L"Network", {
                 { L"Adapter", !c.network ? L"not connected" : c.nic == "e1000" ? L"Intel PRO/1000 MT (e1000)" : c.nic == "ne2000" ? L"NE2000 / RTL8029 (PCI)" : L"Realtek RTL8139" },
-                { L"Attached to", c.network ? L"NAT: 10.0.2.15, gateway 10.0.2.2" : L"-" },
+                { L"Attached to", c.modem ? (c.network ? L"COM2 - PPP / NAT (dial 555)" : L"COM2 - offline") : c.network ? (c.networkMode=="tap" ? L"TAP" : L"User/NAT: 10.0.2.15, gateway 10.0.2.2") : L"-" },
                 { L"Adapter 2", !c.network || c.nic2.empty() ? L"-" : c.nic2 == "e1000" ? L"Intel PRO/1000 MT (e1000)" : L"Realtek RTL8139" } });
         }
 
@@ -1386,13 +1394,20 @@ namespace
 
 
     // Строка на текущем языке прямо в коде: для новых надписей интерфейса
+    // остальные языки (de, fr, es, pt, pl, tr, zh) — из словаря по английскому тексту
     const wchar_t* Tx(const wchar_t* en, const wchar_t* ru, const wchar_t* uk = nullptr)
     {
-        const wchar_t* probe = Lang::TrW(L"Settings");
+        int lang = Lang::Current();
 
-        if (wcscmp(probe, L"Настройки") == 0) return ru;
-        if (wcscmp(probe, L"Налаштування") == 0) return uk ? uk : ru;
-        return en;
+        if (lang == 0) return en;
+        if (lang == 1) return ru;
+
+        const wchar_t* translated = Lang::TrW(en);
+        bool found = wcscmp(translated, en) != 0;
+
+        if (lang == 2) return uk ? uk : found ? translated : ru;
+
+        return translated;
     }
 
 
@@ -1552,6 +1567,10 @@ namespace
     }
 
 
+    void FillCombo(HWND combo, std::initializer_list<const wchar_t*> items, int selected);
+    void Check(HWND box, bool on);
+#include "LegacyStorage.inl"
+
     struct FormState
     {
         VmConfig* config = nullptr;
@@ -1564,7 +1583,7 @@ namespace
         NewDiskSpec newDisk;
 
         HWND tabs = nullptr;
-        std::vector<HWND> pages[5];
+        std::vector<HWND> pages[7];
 
         HWND name = nullptr;
         HWND machine = nullptr;
@@ -1577,6 +1596,10 @@ namespace
         HWND guiRes = nullptr;
         HWND textMode = nullptr;
         HWND sata = nullptr;
+        HWND legacyButton = nullptr;
+        LegacyStorage legacy;
+        fs::path vmFolder;
+        int savedController = -1;
         HWND floppy = nullptr;
         HWND hdd = nullptr;
         HWND cdrom = nullptr;
@@ -1595,18 +1618,23 @@ namespace
         HWND time = nullptr;
         HWND sse = nullptr;
         HWND acpi = nullptr;
+        HWND fastMode = nullptr;
+        HWND disableHpet = nullptr, disableTsc = nullptr, multiThread = nullptr;
         HWND x64 = nullptr;
         HWND jit = nullptr;
         HWND hwAccel = nullptr;
         HWND pae = nullptr;         // PAE/NX у 32-битного процессора
         HWND ioapic = nullptr;      // I/O APIC в таблицах ACPI
         HWND cpuLimit = nullptr;    // предел нагрузки процессора хоста
+        HWND cpus = nullptr;        // число процессоров гостя (1–4)
         HWND preset = nullptr;
         HWND firmware = nullptr;
         HWND uefiImage = nullptr;
         HWND sound = nullptr;
         HWND hda = nullptr;
         HWND network = nullptr;
+        HWND netMode = nullptr, netNic = nullptr, dns = nullptr, forward = nullptr, forwardBind = nullptr, tap = nullptr;
+        std::vector<PcTapAdapter> tapAdapters;
         HWND e1000 = nullptr;
         HWND nic2 = nullptr;       // вторая сетевая карта
         HWND ac97 = nullptr;
@@ -1627,6 +1655,21 @@ namespace
         {
             EnableWindow(field, pc ? TRUE : FALSE);
         }
+        EnableWindow(state->legacyButton, pc && !state->running);
+        EnableWindow(state->sata, pc && !state->running && !state->legacy.isa);
+        // Только представление контроллера меняется на IDE. Выбор PCI остаётся в конфигурации.
+        if (state->legacy.isa && state->savedController < 0)
+        {
+            state->savedController = (int)SendMessageW(state->sata, CB_GETCURSEL, 0, 0);
+            SendMessageW(state->sata, CB_ADDSTRING, 0, (LPARAM)L"IDE (ISA)");
+            SendMessageW(state->sata, CB_SETCURSEL, 2, 0);
+        }
+        else if (!state->legacy.isa && state->savedController >= 0)
+        {
+            SendMessageW(state->sata, CB_DELETESTRING, 2, 0);
+            SendMessageW(state->sata, CB_SETCURSEL, state->savedController, 0);
+            state->savedController = -1;
+        }
 
         bool own = SendMessageW(state->hostClock, BM_GETCHECK, 0, 0) != BST_CHECKED;
 
@@ -1637,7 +1680,7 @@ namespace
 
     void ShowPage(FormState* state, int page)
     {
-        for (int i = 0; i < 5; i++)
+        for (int i = 0; i < 7; i++)
         {
             for (HWND h : state->pages[i])
             {
@@ -1701,6 +1744,7 @@ namespace
             int boot0, boot1, boot2;        // 0 дискета, 1 диск, 2 CD
             unsigned gui;
             const wchar_t* note;
+            bool x64 = true;
         };
 
         static const Preset presets[] =
@@ -1725,6 +1769,23 @@ namespace
                 L"Linux (64-bit): boot from the ISO; the installer partitions the empty disk itself. VT-x makes it much faster." },
             { 4096, 64, 32768, 0, 1, 2, true, true, 2, 1, 0, 1024,
                 L"Windows 8 / 8.1 (64-bit): x86-64, SSE2, NX, ACPI, HD Audio, Intel e1000 network (driver built in). Boot from the DVD; Setup formats the prepared disk. VT-x makes it much faster." },
+            { 4096, 64, 32768, 0, 1, 3, true, true, 2, 1, 0, 1024, L"Профиль оборудования: выберите установочный ISO отдельно. Полный запуск этой системы не проверен.", true },
+            { 4096, 64, 32768, 0, 1, 3, true, true, 2, 1, 0, 1024, L"Профиль оборудования: выберите установочный ISO отдельно. Полный запуск этой системы не проверен.", true },
+            { 2048, 64, 32768, 0, 1, 3, true, true, 2, 1, 0, 1024, L"Профиль оборудования: выберите установочный ISO отдельно. Полный запуск этой системы не проверен.", true },
+            { 2048, 64, 32768, 0, 1, 3, true, true, 2, 1, 0, 1024, L"Профиль оборудования: выберите установочный ISO отдельно. Полный запуск этой системы не проверен.", true },
+            { 4096, 64, 65536, 0, 1, 3, true, true, 2, 1, 0, 1024, L"Профиль оборудования: выберите установочный ISO отдельно. Полный запуск этой системы не проверен.", true },
+            { 2048, 64, 32768, 0, 1, 3, true, true, 2, 1, 0, 1024, L"Профиль оборудования: выберите установочный ISO отдельно. Полный запуск этой системы не проверен.", true },
+            { 4096, 64, 32768, 0, 1, 3, true, true, 2, 1, 0, 1024, L"Профиль оборудования: выберите установочный ISO отдельно. Полный запуск этой системы не проверен.", true },
+            { 4096, 64, 65536, 0, 1, 3, true, true, 2, 1, 0, 1024, L"Профиль оборудования: выберите установочный ISO отдельно. Полный запуск этой системы не проверен.", true },
+            { 512, 64, 8192, 0, 1, 3, true, true, 2, 1, 0, 1024, L"Профиль оборудования: выберите установочный ISO отдельно. Полный запуск этой системы не проверен.", true },
+            { 2048, 64, 32768, 0, 1, 3, true, true, 2, 1, 0, 1024, L"Профиль оборудования: выберите установочный ISO отдельно. Полный запуск этой системы не проверен.", true },
+            { 2048, 64, 32768, 0, 1, 3, true, true, 2, 1, 0, 1024, L"Профиль оборудования: выберите установочный ISO отдельно. Полный запуск этой системы не проверен.", true },
+            { 4096, 64, 65536, 0, 1, 3, true, true, 2, 1, 0, 1024, L"Профиль оборудования: выберите установочный ISO отдельно. Полный запуск этой системы не проверен.", true },
+            { 1024, 64, 8192, 0, 1, 3, true, true, 2, 1, 0, 1024, L"Профиль оборудования: выберите установочный ISO отдельно. Полный запуск этой системы не проверен.", true },
+            { 2048, 64, 16384, 0, 1, 3, true, true, 2, 1, 0, 1024, L"Профиль оборудования: выберите установочный ISO отдельно. Полный запуск этой системы не проверен. Нужен ISO для x86/x86-64, не прошивка ARM. Если графика не запускается, попробуйте VESA/software rendering в меню загрузки гостя.", false },
+            { 2048, 64, 32768, 0, 1, 3, true, true, 2, 1, 0, 1024, L"Профиль оборудования: выберите установочный ISO отдельно. Полный запуск этой системы не проверен. Нужен ISO для x86/x86-64, не прошивка ARM. Если графика не запускается, попробуйте VESA/software rendering в меню загрузки гостя.", true },
+            { 4096, 64, 65536, 0, 1, 3, true, true, 2, 1, 0, 1024, L"Профиль оборудования: выберите установочный ISO отдельно. Полный запуск этой системы не проверен. Нужен ISO для x86/x86-64, не прошивка ARM. Если графика не запускается, попробуйте VESA/software rendering в меню загрузки гостя.", true },
+            { 2048, 64, 32768, 0, 1, 3, true, true, 2, 1, 0, 1024, L"Профиль оборудования: выберите установочный ISO отдельно. Полный запуск этой системы не проверен.", true },
         };
 
         const Preset& p = presets[std::min(preset - 1, (int)(sizeof(presets) / sizeof(presets[0])) - 1)];
@@ -1749,16 +1810,17 @@ namespace
         SendMessageW(s->boot[2], CB_SETCURSEL, p.boot2, 0);
 
         Check(s->acpi, p.acpi);
-        Check(s->x64, true);
+        Check(s->x64, p.x64);
         Check(s->sound, true);
-        bool modern = (preset >= 4 && preset <= 7) || preset == 11 || preset == 12;     // Windows 7 и новее, Linux
+        bool modern = (preset >= 4 && preset <= 7) || preset >= 11;     // Windows 7 и новее, Linux
         bool old = preset <= 2 || preset == 9 || preset == 10;         // DOS, Windows 95/98/ME
 
         Check(s->hda, modern);
         SendMessageW(s->vga, CB_SETCURSEL, (preset == 2 || preset == 3 || preset == 8 || preset == 9 || preset == 10) ? 1 : 0, 0);
-        Check(s->network, true);
+        SendMessageW(s->netMode,CB_SETCURSEL,1,0);
         Check(s->e1000, modern);         // драйвер e1000 встроен
         s->nic = modern ? "e1000" : (old ? "ne2000" : "rtl8139");
+        SendMessageW(s->netNic,CB_SETCURSEL,modern?2:old?1:0,0);
         SendMessageW(s->firmware, CB_SETCURSEL, 0, 0);
         Check(s->sse, p.sse);
 
@@ -1803,9 +1865,9 @@ namespace
             ShowWindow(state->tabs, SW_HIDE);
             SetFont(state->tabs);
 
-            const wchar_t* tabNames[5] = { L"General", L"System", L"Display", L"Storage", L"BIOS" };
+            const wchar_t* tabNames[7] = { L"General", L"System", L"Display", L"Storage", L"BIOS", L"Network", L"Compatibility" };
 
-            for (int i = 0; i < 5; i++)
+            for (int i = 0; i < 7; i++)
             {
                 TCITEMW item{};
 
@@ -1834,7 +1896,8 @@ namespace
             state->preset = add(Combo(hwnd, L + 240, T + 80, 400, IdPreset));
             FillCombo(state->preset, { L"(keep my settings)", L"MS-DOS 6.22 / FreeDOS", L"Windows 98",
                 L"Windows XP", L"Windows 7 (32-bit)", L"Windows 8.1 / 10 (32-bit)", L"Windows 11 (64-bit, experimental)",
-                L"Windows 7 / 8.1 / 10 (64-bit)", L"Windows 2000", L"Windows 95", L"Windows ME", L"Linux (64-bit)", L"Windows 8 / 8.1 (64-bit)" }, 0);
+                L"Windows 7 / 8.1 / 10 (64-bit)", L"Windows 2000", L"Windows 95", L"Windows ME", L"Linux (64-bit)", L"Windows 8 / 8.1 (64-bit)",
+                L"Ubuntu 24.04 LTS", L"Linux Mint Cinnamon", L"Linux Mint Xfce", L"Debian", L"Fedora Workstation", L"Arch Linux", L"Manjaro", L"openSUSE", L"Alpine Linux", L"Lubuntu 24.04 LTS", L"Xubuntu 24.04 LTS", L"Zorin OS", L"Puppy Linux (x86-64)", L"Android-x86 (32-bit)", L"Android-x86 (64-bit)", L"Bliss OS (x86-64, экспериментально)", L"FreeBSD (x86-64, экспериментально)" }, 0);
             state->audio = add(Button(hwnd, L"Audio: PC speaker (beeps, File Manager music)", 0, L, T + 124, 400, 24, BS_AUTOCHECKBOX));
             SendMessageW(state->audio, BM_SETCHECK, c.audio ? BST_CHECKED : BST_UNCHECKED, 0);
             add(Label(hwnd, L"PC (x86): IBM PC compatible machine with BIOS, for DOS, Windows and Linux.", L, T + 170, 540));
@@ -1851,24 +1914,42 @@ namespace
                 0, L, T + 264, 540, 24, BS_AUTOCHECKBOX));
             SendMessageW(state->hda, BM_SETCHECK, c.hda ? BST_CHECKED : BST_UNCHECKED, 0);
 
-            state->network = pcAdd(Button(hwnd, L"Network: Realtek RTL8139 with NAT (internet of this computer)",
-                0, L, T + 312, 540, 24, BS_AUTOCHECKBOX));
-            SendMessageW(state->network, BM_SETCHECK, c.network ? BST_CHECKED : BST_UNCHECKED, 0);
-
-            // Intel e1000: драйвер есть в самих Windows 7/8/10/11 и Linux; иначе RTL8139 (XP) или NE2000 (DOS, 9x)
-            state->nic = c.nic;
-            state->e1000 = pcAdd(Button(hwnd, L"Network: Intel PRO/1000 (e1000) with NAT - Windows 7/8/10/11, Linux",
-                0, L + 24, T + 336, 516, 24, BS_AUTOCHECKBOX));
-            SendMessageW(state->e1000, BM_SETCHECK, c.nic == "e1000" ? BST_CHECKED : BST_UNCHECKED, 0);
-
-            pcAdd(Label(hwnd, L"Second network card (own NAT):", L + 24, T + 366, 220));
-            state->nic2 = pcAdd(Combo(hwnd, L + 250, T + 362, 260));
-            FillCombo(state->nic2, { L"none", L"Realtek RTL8139", L"Intel PRO/1000 (e1000)" },
-                c.nic2 == "rtl8139" ? 1 : (c.nic2 == "e1000" ? 2 : 0));
+            pcAdd(Label(hwnd, L"Сетевые карты, DNS и порты настраиваются в разделе «Сеть».", L, T + 318, 540));
 
             state->ac97 = pcAdd(Button(hwnd, L"Sound card: AC'97 (Windows XP - built-in driver, Windows 98, Linux)",
                 0, L, T + 288, 540, 24, BS_AUTOCHECKBOX));
             SendMessageW(state->ac97, BM_SETCHECK, c.ac97 ? BST_CHECKED : BST_UNCHECKED, 0);
+
+            page = 5;
+            pcAdd(Label(hwnd,L"Режим подключения",L,T,250));
+            state->netMode=pcAdd(Combo(hwnd,L,T+22,540));
+            FillCombo(state->netMode,{L"None — сетевая карта не подключена",L"User — встроенный роутер (NAT)",L"TAP — установленный адаптер Windows",L"COM2 - PPP / NAT (dial 555)",L"COM2 - offline"},c.modem ? (c.network && c.networkMode=="user"?3:4) : !c.network || c.networkMode=="none"?0:c.networkMode=="tap"?2:1);
+            pcAdd(Label(hwnd,L"Сетевая карта",L,T+56,250));
+            state->netNic=pcAdd(Combo(hwnd,L,T+78,540));
+            FillCombo(state->netNic,{L"Realtek RTL8139",L"NE2000 / RTL8029",L"Intel PRO/1000 (e1000)"},c.nic=="ne2000"?1:c.nic=="e1000"?2:0);
+            pcAdd(Label(hwnd,L"Вторая карта (отдельный User/NAT)",L,T+112,280));
+            state->nic2=pcAdd(Combo(hwnd,L+290,T+108,250));
+            FillCombo(state->nic2,{L"нет",L"Realtek RTL8139",L"Intel PRO/1000"},c.nic2=="rtl8139"?1:c.nic2=="e1000"?2:0);
+            pcAdd(Label(hwnd,L"DNS IPv4 (пусто — автоматически)",L,T+144,280));
+            state->dns=pcAdd(Edit(hwnd,ToWide(c.dnsServer),L+300,T+140,240));
+            pcAdd(Label(hwnd,L"Перенаправление: tcp:порт_ПК:порт_ВМ;udp:порт_ПК:порт_ВМ",L,T+180,540));
+            state->forward=pcAdd(Edit(hwnd,ToWide(c.hostForward),L,T+202,540));
+            pcAdd(Label(hwnd,L"Например tcp:8080:80. Адрес ВМ в User: 10.0.2.15",L,T+236,540));
+            pcAdd(Label(hwnd,L"Слушать порты на адресе",L,T+260,260));
+            state->forwardBind=pcAdd(Edit(hwnd,ToWide(c.forwardBind),L+300,T+256,240));
+            pcAdd(Label(hwnd,L"127.0.0.1 — только этот ПК; 0.0.0.0 — все интерфейсы",L,T+288,540));
+            pcAdd(Label(hwnd,L"Адаптер TAP (только для режима TAP)",L,T+320,540));
+            state->tap=pcAdd(Combo(hwnd,L,T+342,540));
+            state->tapAdapters=PcTapAdapters();
+            SendMessageW(state->tap,CB_ADDSTRING,0,(LPARAM)L"Выберите установленный TAP-Windows адаптер");
+            SendMessageW(state->tap,CB_SETCURSEL,0,0);
+            for(size_t n=0;n<state->tapAdapters.size();n++)
+            {
+                auto title=ToWide(state->tapAdapters[n].name+" "+state->tapAdapters[n].id);
+                SendMessageW(state->tap,CB_ADDSTRING,0,(LPARAM)title.c_str());
+                if(state->tapAdapters[n].id==c.tapAdapter)SendMessageW(state->tap,CB_SETCURSEL,n+1,0);
+            }
+            pcAdd(Label(hwnd,L"TAP требует настроенного адаптера/моста Windows. DNS и порты — только User.",L,T+378,540));
 
             // ---- System ----
             page = 1;
@@ -1905,9 +1986,13 @@ namespace
 
             // как в VirtualBox: PAE/NX, I/O APIC, предел нагрузки процессора
             pcAdd(Label(hwnd, L"Processor features:", L + 250, T + 120, 300));
-            state->pae = pcAdd(Button(hwnd, L"Enable PAE/NX", 0, L + 250, T + 142, 300, 24, BS_AUTOCHECKBOX));
+            state->pae = pcAdd(Button(hwnd, L"Enable PAE/NX", 0, L + 250, T + 142, 150, 24, BS_AUTOCHECKBOX));
             SendMessageW(state->pae, BM_SETCHECK, c.pae ? BST_CHECKED : BST_UNCHECKED, 0);
-            state->ioapic = pcAdd(Button(hwnd, L"Enable I/O APIC", 0, L + 250, T + 168, 300, 24, BS_AUTOCHECKBOX));
+            // SMP: каждый процессор гостя — свой поток на своём ядре хоста (нужны ACPI + APIC)
+            pcAdd(Label(hwnd, L"Processors:", L + 410, T + 146, 90));
+            state->cpus = pcAdd(Combo(hwnd, L + 500, T + 142, 60));
+            FillCombo(state->cpus, { L"1", L"2", L"3", L"4" }, (int)std::min(std::max(c.cpus, 1u), 4u) - 1);
+            state->ioapic = pcAdd(Button(hwnd, L"Enable I/O APIC", 0, L + 250, T + 168, 150, 24, BS_AUTOCHECKBOX));
             SendMessageW(state->ioapic, BM_SETCHECK, c.ioapic ? BST_CHECKED : BST_UNCHECKED, 0);
             pcAdd(Label(hwnd, L"Execution cap:", L + 250, T + 202, 150));
             state->cpuLimit = pcAdd(Combo(hwnd, L + 410, T + 198, 100));
@@ -1944,6 +2029,22 @@ namespace
                 pcAdd(Button(hwnd, L"Turn on in Windows...", IdEnableHv, L + 480, T + 350, 170));
             }
 
+            page=6;
+            pcAdd(Label(hwnd,L"Эти параметры применяются при полной перезагрузке гостевой ОС.",L,T,560));
+            state->multiThread=pcAdd(Button(hwnd,L"Многопоточная эмуляция (для CPU Cores больше 1)",0,L,T+34,560,24,BS_AUTOCHECKBOX));
+            SendMessageW(state->multiThread,BM_SETCHECK,c.multiThread?BST_CHECKED:BST_UNCHECKED,0);
+            pcAdd(Label(hwnd,L"Выберите CPU Cores в разделе «Система». Нужны ACPI и I/O APIC.",L,T+70,560));
+            state->disableHpet=pcAdd(Button(hwnd,L"Отключить HPET",0,L,T+110,540,24,BS_AUTOCHECKBOX));
+            SendMessageW(state->disableHpet,BM_SETCHECK,c.hpetEnabled?BST_UNCHECKED:BST_CHECKED,0);
+            state->disableTsc=pcAdd(Button(hwnd,L"Отключить TSC (не для Windows 7+)",0,L,T+146,540,24,BS_AUTOCHECKBOX));
+            SendMessageW(state->disableTsc,BM_SETCHECK,c.tscEnabled?BST_UNCHECKED:BST_CHECKED,0);
+
+            state->fastMode = pcAdd(Button(hwnd, Tx(L"Fast mode", L"Быстрый режим", L"Швидкий режим"),
+                0, L, T + 196, 540, 24, BS_AUTOCHECKBOX));
+            Check(state->fastMode, c.fastMode);
+            pcAdd(Label(hwnd, Tx(L"Uses WHPX when compatible, otherwise JIT.",
+                L"Выбирает WHPX при совместимости, иначе JIT.", L"Вибирає WHPX за сумісності, інакше JIT."), L, T + 228, 560));
+
             // ---- Display ----
             page = 2;
             add(Label(hwnd, L"Video memory:", L, T, 200));
@@ -1966,8 +2067,9 @@ namespace
             SendMessageW(state->vga, CB_SETDROPPEDWIDTH, FS(660), 0);
             FillCombo(state->vga, { L"Standard VGA / VESA (Windows 7+, Linux, DOS)", L"Cirrus Logic GD5446 (Windows 95/98/ME/2000/XP)",
                 L"virtio-gpu (Linux: any resolution; 3D later)", L"VMware SVGA II (Windows 95/98: driver on Guest Additions CD; Linux)",
-                L"VMware SVGA 3D (Windows Vista/7/8/10: run DimoboxTools from the Guest Additions CD; Direct3D 9 games on Windows 7)" },
-                c.vga == "cirrus" ? 1 : c.vga == "virtio" ? 2 : c.vga == "vmsvga" ? 3 : c.vga == "vmsvga3d" ? 4 : 0);
+                L"VMware SVGA 3D (Windows Vista/7/8/10: run DimoboxTools from the Guest Additions CD; Direct3D 9 games on Windows 7)",
+                L"Dimobox GPU (own video card, early version: 2D; guest driver later)" },
+                c.vga == "cirrus" ? 1 : c.vga == "virtio" ? 2 : c.vga == "vmsvga" ? 3 : c.vga == "vmsvga3d" ? 4 : c.vga == "dimobox" ? 5 : 0);
             state->voodoo = pcAdd(Button(hwnd, L"3dfx Voodoo (3D for Windows 95/98 games)", 0, L, T + 290, 540, 24, BS_AUTOCHECKBOX));
             SendMessageW(state->voodoo, BM_SETCHECK, c.voodoo ? BST_CHECKED : BST_UNCHECKED, 0);
 
@@ -1976,7 +2078,7 @@ namespace
 
             int res = 1;
 
-            for (int i = 0; i < 6; i++)
+            for (int i = 0; i < static_cast<int>(std::size(GuiWidths)); i++)
             {
                 res = GuiWidths[i] == c.guiWidth ? i : res;
             }
@@ -2017,6 +2119,8 @@ namespace
             add(Label(hwnd, L"Controller:", L, T + 3, 100));
             state->sata = pcAdd(Combo(hwnd, L + 104, T, 320));
             FillCombo(state->sata, { L"IDE (PIIX4, all OSes)", L"AHCI SATA (ICH9: Windows 7+, Linux)" }, c.sataMode == "ahci" ? 1 : 0);
+            state->legacy = { c.isaOnly, c.scsi, c.scsiImages, c.scsiCd };
+            state->legacyButton = pcAdd(Button(hwnd, state->legacy.Caption().c_str(), IdLegacyStorage, L + 438, T, 202));
 
             add(Label(hwnd, L"Hard disk (.ddi .vhd .img .vmdk .vdi .qcow2 .qed .hdd):", L, T + 36, 500));
             state->hdd = pcAdd(Edit(hwnd, ToWide(c.hdd), L, T + 56, 470));
@@ -2272,6 +2376,15 @@ namespace
 
             switch (id)
             {
+            case IdLegacyStorage:
+                if (!state->running && IsWindowEnabled(state->legacyButton)
+                    && LegacyDialog::Show(hwnd, state->legacy))
+                {
+                    SetWindowTextW(state->legacyButton, state->legacy.Caption().c_str());
+                    UpdatePcFields(state);
+                }
+                return 0;
+
             case IdGuestIso:
             {
                 // образ дополнений лежит рядом с программой; при работающей ВМ диск сменится сразу после OK
@@ -2290,7 +2403,7 @@ namespace
                 {
                     MessageBoxW(hwnd, Tx(L"Dimobox-GuestAdditions.iso was not found next to the program.",
                         L"Рядом с программой нет файла Dimobox-GuestAdditions.iso.",
-                        L"Поруч із програмою немає файлу Dimobox-GuestAdditions.iso."), L"Dimobox", MB_OK | MB_ICONWARNING);
+                        L"Поруч із програмою немає файлу Dimobox-GuestAdditions.iso."), L"Dimobox Virtual PC", MB_OK | MB_ICONWARNING);
                 }
 
                 return 0;
@@ -2390,7 +2503,7 @@ namespace
                     candidate.vramMb = VmConfig::VramChoices[vram];
                 }
 
-                candidate.vga = sel(state->vga) == 1 ? "cirrus" : sel(state->vga) == 2 ? "virtio" : sel(state->vga) == 3 ? "vmsvga" : sel(state->vga) == 4 ? "vmsvga3d" : "std";
+                candidate.vga = sel(state->vga) == 1 ? "cirrus" : sel(state->vga) == 2 ? "virtio" : sel(state->vga) == 3 ? "vmsvga" : sel(state->vga) == 4 ? "vmsvga3d" : sel(state->vga) == 5 ? "dimobox" : "std";
                 candidate.voodoo = SendMessageW(state->voodoo, BM_GETCHECK, 0, 0) == BST_CHECKED;
 
                 // порядок загрузки: каждое устройство один раз
@@ -2411,12 +2524,19 @@ namespace
                 candidate.guiWidth = sel(state->guiRes) == 6 ? 1280 : GuiWidths[std::max(0, std::min(5, sel(state->guiRes)))];
                 candidate.guiHeight = sel(state->guiRes) == 6 ? 800 : 0;
                 candidate.textMode = ToUtf8(TextModes[std::max(0, sel(state->textMode))]);
-                candidate.sataMode = sel(state->sata) == 1 ? "ahci" : "ide";
+                int controller = state->savedController >= 0 ? state->savedController : sel(state->sata);
+                candidate.sataMode = controller == 1 ? "ahci" : "ide";
 
                 candidate.hdd = ToUtf8(GetText(state->hdd));
                 candidate.cdrom = ToUtf8(GetText(state->cdrom));
                 candidate.shared = ToUtf8(GetText(state->shared));
                 candidate.floppy = ToUtf8(GetText(state->floppy));
+                if (candidate.IsPc() && !state->running)
+                {
+                    state->legacy.Apply(candidate);
+                    if (candidate.scsi && !LegacyDialog::Validate(hwnd, candidate, state->vmFolder))
+                        return 0;
+                }
 
                 candidate.biosRom = ToUtf8(GetText(state->biosRom));
                 candidate.secureBoot = checked(state->secure);
@@ -2425,18 +2545,26 @@ namespace
                 candidate.numLock = checked(state->numLock);
                 candidate.sse = checked(state->sse);
                 candidate.acpi = checked(state->acpi);
+                candidate.hpetEnabled=!checked(state->disableHpet); candidate.tscEnabled=!checked(state->disableTsc); candidate.multiThread=checked(state->multiThread);
                 candidate.x64 = checked(state->x64);
                 candidate.jit = checked(state->jit);
                 candidate.hwAccel = checked(state->hwAccel);
+                candidate.fastMode = checked(state->fastMode);
                 candidate.pae = checked(state->pae);
                 candidate.ioapic = checked(state->ioapic);
                 candidate.cpuLimit = 25u * (unsigned)(std::max(0, sel(state->cpuLimit)) + 1);
+                candidate.cpus = (unsigned)std::max(0, sel(state->cpus)) + 1u;
                 candidate.sound = checked(state->sound);
                 candidate.hda = checked(state->hda);
                 candidate.ac97 = checked(state->ac97);
-                candidate.network = checked(state->network);
+                candidate.modem = sel(state->netMode)==3 || sel(state->netMode)==4;
+                candidate.network = sel(state->netMode)!=0 && sel(state->netMode)!=4;
+                candidate.networkMode=!candidate.network?"none":sel(state->netMode)==2?"tap":"user";
+                candidate.dnsServer=ToUtf8(GetText(state->dns)); candidate.hostForward=ToUtf8(GetText(state->forward)); candidate.forwardBind=ToUtf8(GetText(state->forwardBind));
+                int tapIndex=sel(state->tap)-1;
+                candidate.tapAdapter=tapIndex>=0 && tapIndex<(int)state->tapAdapters.size()?state->tapAdapters[tapIndex].id:"";
                 candidate.nic2 = sel(state->nic2) == 1 ? "rtl8139" : (sel(state->nic2) == 2 ? "e1000" : "");
-                candidate.nic = checked(state->e1000) ? "e1000" : (state->nic == "e1000" ? "rtl8139" : (state->nic.empty() ? candidate.nic : state->nic));
+                candidate.nic=sel(state->netNic)==1?"ne2000":sel(state->netNic)==2?"e1000":"rtl8139";
                 candidate.uefiImage = ToUtf8(GetText(state->uefiImage));
 
                 int fw = sel(state->firmware);
@@ -2546,11 +2674,13 @@ namespace
     }
 
 
-    bool EditVmForm(HWND owner, const wchar_t* title, VmConfig& config, bool running, NewDiskSpec& newDisk)
+    bool EditVmForm(HWND owner, const wchar_t* title, VmConfig& config, bool running, NewDiskSpec& newDisk,
+        const fs::path& vmFolder = {})
     {
         FormState state;
 
         state.config = &config;
+        state.vmFolder = vmFolder;
         state.running = running;
 
         RECT outer{ 0, 0, (LONG)(FormClientW * gScale), (LONG)(FormClientH * gScale) };
@@ -2862,7 +2992,7 @@ namespace
 
         NewDiskSpec newDisk;
 
-        if (!EditVmForm(owner, L"Virtual machine settings", config, running != nullptr, newDisk))
+        if (!EditVmForm(owner, L"Virtual machine settings", config, running != nullptr, newDisk, ToWide(gVms[index].folder)))
         {
             return;
         }
@@ -2930,7 +3060,7 @@ namespace
         fs::path folder = fs::absolute(ToWide(gVms[index].folder), ec);
 
         // ускорение включено в машине, но не в Windows: предложить включить (или больше не спрашивать)
-        if (gVms[index].config.IsPc() && gVms[index].config.hwAccel && HvAskAllowed() && !HypervisorReady())
+        if (gVms[index].config.IsPc() && gVms[index].config.hwAccel && !gVms[index].config.fastMode && HvAskAllowed() && !HypervisorReady())
         {
             int answer = MessageBoxW(owner,
                 L"This machine can run many times faster with hardware virtualization (as in VMware), but the Windows component \"Windows Hypervisor Platform\" is off.\n\n"
@@ -3369,12 +3499,16 @@ namespace
     // Главное окно
     // ============================================================
 
+#include "DimoboxStore.inl"
+
     HMENU BuildMenu()
     {
         HMENU bar = CreateMenu();
 
         HMENU file = CreatePopupMenu();
         AppendMenuW(file, MF_STRING, IdNew, L"&New virtual machine...\tCtrl+N");
+        AppendMenuW(file, MF_STRING, IdStore, L"OS &store (ready machines)...");
+        AppendMenuW(file, MF_STRING, IdCoreApps, L"Core applications (download)...");
         AppendMenuW(file, MF_STRING, IdClone, L"&Clone");
         AppendMenuW(file, MF_STRING, IdDelete, L"&Delete");
         AppendMenuW(file, MF_SEPARATOR, 0, nullptr);
@@ -3507,6 +3641,10 @@ namespace
         switch (id)
         {
         case IdNew: NewVm(hwnd); break;
+        case IdStore: StoreWindow(hwnd); break;
+        case IdCoreApps:
+            ShellExecuteW(hwnd, L"open", L"https://github.com/Dimobox-official/Dimobox-Core-App-Store/releases", nullptr, nullptr, SW_SHOWNORMAL);
+            break;
         case IdSettings: SettingsVm(hwnd); break;
         case IdStart: StartVm(hwnd); break;
         case IdPause: ControlVm(hwnd, L"Pause"); break;
@@ -3653,14 +3791,10 @@ namespace
             return 0;
 
         case WM_DWMCOMPOSITIONCHANGED:
-            if (Th().glass && !UiCompositionOn())
-            {
-                UiSetTheme(hwnd, 0);
-            }
-            else
-            {
-                UiApplyGlass(hwnd);
-            }
+            // стекло включили или выключили: тема та же, фон перерисуется (без DWM — небо Windows 7)
+            UiApplyGlass(hwnd);
+            gBgTheme = -1;
+            UiWake(hwnd);
             return 0;
 
         case WM_GETMINMAXINFO:
@@ -3812,7 +3946,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     int startW = std::min((int)Sc(1120), (int)(workArea.right - workArea.left));
     int startH = std::min((int)Sc(720), (int)(workArea.bottom - workArea.top));
 
-    gMain = CreateWindowExW(0, MainClass, L"Dimobox",
+    gMain = CreateWindowExW(0, MainClass, L"Dimobox Virtual PC",
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         CW_USEDEFAULT, CW_USEDEFAULT, startW, startH,
         nullptr, nullptr, instance, nullptr);

@@ -2,7 +2,7 @@
 <com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent" android:layout_height="wrap_content"
-    android:layout_margin="6dp" app:cardCornerRadius="20dp" app:cardElevation="0dp"
+    android:layout_margin="6dp" app:cardCornerRadius="?attr/dbRadius" app:cardElevation="0dp"
     app:cardBackgroundColor="?attr/dbCard" app:strokeColor="?attr/dbCardStroke" app:strokeWidth="1dp"
     android:clickable="true" android:focusable="true">
 
@@ -30,7 +30,7 @@
 
         <com.google.android.material.button.MaterialButton android:id="@+id/start"
             android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp"
-            android:text="@string/start" app:icon="@drawable/ic_play" app:cornerRadius="14dp"
+            android:text="@string/start" app:icon="@drawable/ic_play" app:cornerRadius="?attr/dbBtnRadius"
             app:backgroundTint="?attr/dbAccent" android:textColor="?attr/dbOnAccent" app:iconTint="?attr/dbOnAccent" />
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>

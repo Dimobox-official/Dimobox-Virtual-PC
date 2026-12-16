@@ -1,0 +1,48 @@
+; Dimobox GPU - display-only driver (WDDM 1.2) for Windows 8, 8.1, 10, 11 x64
+
+[Version]
+Signature="$WINDOWS NT$"
+Class=Display
+ClassGUID={4d36e968-e325-11ce-bfc1-08002be10318}
+Provider=%Dimobox%
+DriverVer=12/16/2026,1.0.0.2
+CatalogFile=dimoboxw.cat
+PnpLockdown=1
+
+[DestinationDirs]
+DefaultDestDir=12
+
+[SourceDisksNames]
+1=%DiskName%,,,
+
+[SourceDisksFiles]
+dimoboxw.sys=1
+
+[Manufacturer]
+%Dimobox%=Dimobox,NTamd64.6.2
+
+[Dimobox.NTamd64.6.2]
+%Dimobox.DeviceDesc%=Dimobox_Inst, PCI\VEN_D1B0&DEV_0001
+
+[Dimobox_Inst]
+FeatureScore=F8
+CopyFiles=Dimobox.Files
+
+[Dimobox.Files]
+dimoboxw.sys
+
+[Dimobox_Inst.Services]
+AddService=dimoboxw, 0x00000002, Dimobox_Service
+
+[Dimobox_Service]
+DisplayName=%Dimobox.SvcDesc%
+ServiceType=1
+StartType=3
+ErrorControl=0
+ServiceBinary=%12%\dimoboxw.sys
+
+[Strings]
+Dimobox="Dimobox"
+DiskName="Dimobox Guest Additions"
+Dimobox.DeviceDesc="Dimobox GPU"
+Dimobox.SvcDesc="Dimobox GPU (WDDM)"

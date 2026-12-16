@@ -51,12 +51,58 @@ namespace
         static const int v = []() { char* e = nullptr; size_t len = 0; _dupenv_s(&e, &len, "DIMOBOX_OFF10"); int r = e ? (int)std::strtol(e, nullptr, 0) : 0; free(e); return r; }();
         return v;
     }
+
+    // цикл обнуления страниц 64-битной Windows (см. PcCpu::JitZeroLoop): длина цикла в байтах или 0
+    uint32_t ZeroLoopLen(const uint8_t* p, uint32_t avail)
+    {
+        static const bool off = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_NOZEROLOOP"); bool r = v != nullptr; free(v); return r; }();
+
+        // movntdq [rcx..], xmm0 ×8, add rcx, rax; dec rdx; jnz (ntoskrnl, сразу после «pxor xmm0, xmm0; mov eax, 80h; shr rdx, 7»)
+        static const uint8_t nt[47] = { 0x66, 0x0F, 0xE7, 0x01, 0x66, 0x0F, 0xE7, 0x41, 0x10, 0x66, 0x0F, 0xE7, 0x41, 0x20,
+            0x66, 0x0F, 0xE7, 0x41, 0x30, 0x48, 0x03, 0xC8, 0x66, 0x0F, 0xE7, 0x41, 0xC0, 0x66, 0x0F, 0xE7, 0x41, 0xD0,
+            0x48, 0xFF, 0xCA, 0x66, 0x0F, 0xE7, 0x41, 0xE0, 0x66, 0x0F, 0xE7, 0x41, 0xF0, 0x75, 0xD1 };
+        // то же с movaps (одна страница: «mov edx, 20h»)
+        static const uint8_t ap[39] = { 0x0F, 0x29, 0x01, 0x0F, 0x29, 0x41, 0x10, 0x0F, 0x29, 0x41, 0x20, 0x0F, 0x29, 0x41, 0x30,
+            0x48, 0x03, 0xC8, 0x0F, 0x29, 0x41, 0xC0, 0x0F, 0x29, 0x41, 0xD0, 0x48, 0xFF, 0xCA, 0x0F, 0x29, 0x41, 0xE0,
+            0x0F, 0x29, 0x41, 0xF0, 0x75, 0xD9 };
+
+        if (off) return 0;
+        if (avail >= sizeof(nt) && !std::memcmp(p, nt, sizeof(nt))) return sizeof(nt);
+        if (avail >= sizeof(ap) && !std::memcmp(p, ap, sizeof(ap))) return sizeof(ap);
+        return 0;
+    }
 }
 
 namespace
 {
     struct A64X : A64
     {
+        static bool XmmImmediate()
+        {
+            static const bool on = []() { char* v = nullptr; size_t n = 0; _dupenv_s(&v, &n, "DIMOBOX_NOXMMIMM"); bool r = v == nullptr; free(v); return r; }();
+            return on;
+        }
+        // XMM лежат близко к началу PcCpu: ldr/str с постоянным смещением вместо вычисления указателя.
+        void XmmQ(bool store, int v, int32_t at)
+        {
+            uint32_t enc = store ? 0x3D800000u : 0x3DC00000u;
+            if (XmmImmediate() && at >= 0 && (at & 15) == 0 && at < 65536)
+            {
+                I(enc | ((uint32_t)(at / 16) << 10) | (19u << 5) | (uint32_t)v);
+                return;
+            }
+            MovX(17, (uint64_t)(int64_t)at);
+            AddX3(17, 19, 17);
+            I(enc | (17u << 5) | (uint32_t)v);
+        }
+        void XmmInt(bool store, int rt, int bits, int32_t at)
+        {
+            if (XmmImmediate()) { Field(store ? 7 : (bits == 64 ? 6 : 0), rt, at); return; }
+            MovX(17, (uint64_t)(int64_t)at);
+            AddX3(17, 19, 17);
+            I((store ? 0xF9000000u : bits == 64 ? 0xF9400000u : 0xB9400000u) | (17u << 5) | (uint32_t)rt);
+        }
+
         int32_t read64Off = 0, write64Off = 0, fsBaseOff = 0, gsBaseOff = 0;
 
         // геометрия кэша страниц (заполняется из HostPages64 при трансляции)
@@ -151,10 +197,46 @@ namespace
             else Field(3, rt, (!rex && index >= 4 && index < 8) ? Reg32(index - 4) + 1 : Reg32(index));
         }
 
+        // X10 уже указывает на пару тег/поправка. Пока LDP читает её в X11/X4,
+        // вычисляем ожидаемый тег последнего байта по X2/X21, используя только X9.
+        void CheckHostTag(int bytes)
+        {
+            static const bool early = getenv("DIMOBOX_NOEARLYLDP") == nullptr;
+            auto load = [&]() { I(0xA9400000u | (4u << 10) | (10u << 5) | 11u); }; // ldp x11, x4, [x10]
+            if (early) load();
+            int last = 2;
+            if (bytes > 1) { AddImmX(9, 2, (uint32_t)(bytes - 1)); last = 9; }
+            I(0x8B400000u | ((uint32_t)last << 16) | (12u << 10) | (21u << 5) | 9u); // add x9, x21, xLast, lsr #12
+            if (!early) load();
+            SubsX(31, 11, 9);
+        }
+
         // линейный адрес в X2 -> указатель хоста в X4 (кэш read64/write64); иначе переход в fail
         // fold: X4 — только поправка, доступ — LoadHostR/StoreHostR ([X4, X2]): на команду и такт короче
         void Host64(bool write, int bytes, JVec<size_t>& fail, bool fold = false)
         {
+            // SMP, порядок памяти x86 (TSO) на слабом ARM: перед чтением — dmb ishld (чтения не обгоняют чтения),
+            // перед записью — dmb ish (запись после всех прежних чтений и записей). Дорого; DIMOBOX_SMPTSO=0 — без барьеров
+            if (tso)
+            {
+                I(write ? 0xD5033BBFu : 0xD50339BFu);
+            }
+
+            // проверка общей подпрограммой (в островке рядом): в блоке bl + b.ne вместо 8 команд — код блоков меньше,
+            // процессору телефона реже не хватает кэша команд (загрузка Win10 упирается в выборку команд). Портит X30
+            int si = bytes == 1 ? 0 : bytes == 2 ? 1 : bytes == 4 ? 2 : bytes == 8 ? 3 : bytes == 16 ? 4 : -1;
+
+            if (si >= 0 && useVeneers && hostThunks[(write ? 5 : 0) + si])
+            {
+                hostSites[(write ? 5 : 0) + si].push_back(Pos());
+                I(0x94000000u);                                     // bl проверка: флаги NE — промах, X4 — поправка
+                size_t miss = BCond(NE);
+                if (!fold) AddX3(4, 4, 2);
+                if (retryOut && retryThunk) retryOut->push_back({ miss, Pos(), (uint32_t)write, (uint32_t)bytes, fold ? 1u : 0u });
+                else fail.push_back(miss);
+                return;
+            }
+
             // X22 = &read64[0], write64 — следом; X21 — бит кольца 3 (из пролога: кольцо в блоке не меняется)
             UbfxX(10, 2, 12, kPageBits);                                // страница & (HostPages64 - 1)
             AddX3(10, 22, 10, 4);                                   // таблица + index * 16
@@ -162,11 +244,7 @@ namespace
 
             // тег — по последнему байту: доступ через границу страниц не совпадёт (страница конца лежит в другой
             // ячейке) и уйдёт в запасной путь без отдельной проверки смещения
-            int last = 2;
-            if (bytes > 1) { AddImmX(9, 2, (uint32_t)(bytes - 1)); last = 9; }
-            I(0x8B400000u | ((uint32_t)last << 16) | (12u << 10) | (21u << 5) | 9u);   // add x9, x21, xLast, lsr #12: тег (x21 = кольцо | 1)
-            I(0xA9400000u | (4u << 10) | (10u << 5) | 11u);         // ldp x11, x4, [x10]: тег и поправка одной загрузкой
-            SubsX(31, 11, 9);
+            CheckHostTag(bytes);
             size_t miss = BCond(NE);
 
             if (!fold) AddX3(4, 4, 2);
@@ -317,7 +395,33 @@ namespace
         return sub[cc];
     }
 
-    uint32_t X64Length(const uint8_t* p, bool& ends);
+    uint32_t X64LengthRaw(const uint8_t* p, bool& ends);
+
+    // При анализе флагов одни и те же команды разбираются десятки раз.
+    // Длина зависит только от байтов, поэтому запоминаем её до конца текущего
+    // перевода. На следующем блоке эпоха новая: изменения кода гостя не теряются.
+    struct LengthMemo64 { uint32_t generation = 0; uint32_t packed = 0; };
+    LengthMemo64 gLengthMemo64[4096];
+    const uint8_t* gLengthBase64 = nullptr;
+    uint32_t gLengthGeneration64 = 1;
+
+    uint32_t X64Length(const uint8_t* p, bool& ends)
+    {
+        static const bool off = []() { char* v = nullptr; size_t n = 0; _dupenv_s(&v, &n, "DIMOBOX_NOLENGTHMEMO64"); bool r = v != nullptr; free(v); return r; }();
+        const uintptr_t offset = (uintptr_t)p - (uintptr_t)gLengthBase64;
+        // Временные буферы команд на стыке страниц сюда не входят.
+        if (off || !gLengthBase64 || offset >= 4096) return X64LengthRaw(p, ends);
+        LengthMemo64& memo = gLengthMemo64[offset];
+        if (memo.generation == gLengthGeneration64)
+        {
+            ends = (memo.packed & 0x100) != 0;
+            return memo.packed & 0xFF;
+        }
+        const uint32_t length = X64LengthRaw(p, ends);
+        memo.generation = gLengthGeneration64;
+        memo.packed = length | (ends ? 0x100u : 0);
+        return length;
+    }
 
     // Флаги арифметики (маска 8D5h), которые может прочитать 64-битный код с команды по смещению off страницы base:
     // вперёд по командам и по обеим ветвям условных переходов (depth — сколько ещё ветвлений разбирать).
@@ -601,7 +705,7 @@ namespace
 
     // длина инструкции x86-64 (64-битный режим); 0 — не знаем (VEX/EVEX, недопустимые в 64 бит).
     // ends — после неё блок продолжать нельзя (смена режима, сегментов, CR, прерывания, переходы через стек и т. п.)
-    uint32_t X64Length(const uint8_t* p, bool& ends)
+    uint32_t X64LengthRaw(const uint8_t* p, bool& ends)
     {
         uint32_t k = 0;
         bool p66 = false, p67 = false;
@@ -766,11 +870,39 @@ namespace
 }
 
 
+// атомарные команды ARMv8.1 (LSE: CAS, LDADD, SWP…) есть у процессора; DIMOBOX_NOLSE=1 — не использовать
+static bool LseAtomics()
+{
+    static const bool on = []()
+    {
+        char* v = nullptr;
+        size_t len = 0;
+        _dupenv_s(&v, &len, "DIMOBOX_NOLSE");
+        bool off = v != nullptr;
+        free(v);
+#if defined(__linux__) || defined(__ANDROID__)
+        return !off && (getauxval(AT_HWCAP) & (1ul << 8)) != 0;      // HWCAP_ATOMICS
+#else
+        (void)off;
+        return false;
+#endif
+    }();
+
+    return on;
+}
+
+
 uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* code)
 {
     A64X a;
 
-    // анализ живых флагов: память прошлого перевода не годится (байты кода могли измениться)
+    // Анализ и разбор длин не используют результаты предыдущего перевода.
+    gLengthBase64 = code - (lin & 0xFFF);
+    if (++gLengthGeneration64 == 0)
+    {
+        std::memset(gLengthMemo64, 0, sizeof(gLengthMemo64));
+        gLengthGeneration64 = 1;
+    }
     gFlagsMemoGen++;
 
     // буфер команд — из запаса (тысячи блоков в секунду на загрузке Windows: без запаса ~10 перевыделений на блок,
@@ -790,6 +922,16 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
     a.faultEipOff = off(&jitFaultEip);
     a.cplOff = off(&cpl);
     a.longRegs = true;
+
+    // таблицы чётности и флагов перед read64 (код блоков читает их от X22, X20 — RBP гостя)
+    static_assert(offsetof(PcCpu, jitFlagTab) == offsetof(PcCpu, jitParity) + 256 && offsetof(PcCpu, read64) == offsetof(PcCpu, jitFlagTab) + 256,
+        "jitParity/jitFlagTab должны лежать вплотную перед read64");
+
+    if (!jitParity[0])
+    {
+        std::memcpy(jitParity, Parity.v, sizeof(jitParity));
+        std::memcpy(jitFlagTab, Parity.flags, sizeof(jitFlagTab));
+    }
     // отладка: DIMOBOX_NOREGS64=1 — регистры гостя только в памяти
     static const bool noRegs = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_NOREGS64"); bool r = v != nullptr; free(v); return r; }();
     // отладка: DIMOBOX_NORETRY64=1 — промахи кэша страниц сразу в интерпретатор (без retry-стаба)
@@ -802,6 +944,12 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
         static const bool noSplitExits = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_NOSPLIT"); bool r = v != nullptr; free(v); return r; }();
         a.splitExits = !noSplitExits;
     }
+    // SMP: порядок памяти x86 — барьеры в Host64 (DIMOBOX_SMPTSO=0 — выключить)
+    {
+        static const bool tsoOff = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_SMPTSO"); bool r = v && v[0] == '0'; free(v); return r; }();
+        a.tso = smpLive && !tsoOff;     // до запуска остальных процессоров — без барьеров (SmpLive: JIT заново)
+    }
+
     a.read64Off = off(&read64[0]);
     a.hostTableOff = a.read64Off;
     a.write64Off = off(&write64[0]);
@@ -847,6 +995,8 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
         static const void* tLookupReg = nullptr;
         static const void* tFail = nullptr;
         static const void* tRetry = nullptr;
+        static const void* tHost[10] = {};
+        static const void* tFlags[4] = {};
         static const void* tChainC = nullptr;       // хвост сцепки (со счётом бюджета в основном пути)
         static const void* tChainU = nullptr;       // хвост сцепки «вперёд» (без счёта)
         static const void* tUnlinkC = nullptr;      // начальное значение ячейки: выход в диспетчер
@@ -993,7 +1143,7 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
             size_t rFail = t.Cbnz(0);   // не заполнено (MMIO, страница с кодом, #PF) — команда интерпретатором
             ldr_(30, 31, 152);          // x30 = &параметры (лежал в паре с x29)
             t.I(0xF9400000u | (30u << 5) | 9u);          // ldr x9, [x30]
-            t.UbfxX(10, 9, 57, 6);      // x10 = размер доступа (бит 63 — fold)
+            t.UbfxX(10, 9, 57, 6);      // x10 = размер доступа - 1 (6 бит: до 64 байт — серии PUSH/POP; бит 63 — fold)
             t.UbfxX(12, 9, 56, 1);      // x12 = запись
             ldp_(2, 3, 16);             // x2 = линейный адрес
             t.UbfxX(11, 2, 12, t.kPageBits);
@@ -1001,8 +1151,7 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
             size_t rRead = t.Cbz(12);   // чтение — без смещения на write64
             t.I(0x91400000u | (((uint32_t)t.kWriteDelta >> 12) << 10) | (11u << 5) | 11u);   // add x11, x11, #delta, lsl #12
             t.Patch(rRead);
-            t.AddX3(10, 2, 10);         // последний байт = адрес + размер - 1
-            t.SubImmX(10, 10, 1);
+            t.AddX3(10, 2, 10);         // последний байт = адрес + (размер - 1)
             t.I(0x8B400000u | (10u << 16) | (12u << 10) | (21u << 5) | 10u);   // add x10, x21, x10, lsr #12: тег
             t.I(0xF9400000u | (11u << 5) | 12u);         // ldr x12, [x11]
             t.SubsX(31, 12, 10);
@@ -1050,6 +1199,39 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
             t.I(0x9103C3FFu);           // add sp, sp, #240
             t.I(0xD61F0220u);           // br x17
 
+            // проверка кэша страниц (Host64 через bl): X2 — адрес; выход — флаги (NE — промах), X4 — поправка до хоста.
+            // Портит X9, X10, X11 (как встроенная проверка)
+            size_t hostAt[10];
+
+            for (int wr = 0; wr < 2; wr++)
+            {
+                for (int si = 0; si < 5; si++)
+                {
+                    int bytes = 1 << si;
+                    hostAt[wr * 5 + si] = mark();
+                    t.UbfxX(10, 2, 12, t.kPageBits);
+                    t.AddX3(10, 22, 10, 4);
+                    if (wr) t.I(0x91400000u | (((uint32_t)t.kWriteDelta >> 12) << 10) | (10u << 5) | 10u);
+                    t.CheckHostTag(bytes);
+                    t.I(0xD65F03C0u);                                                               // ret
+                }
+            }
+
+            // сборка EFLAGS (FlagsMerge): те же команды, что в блоке, и ret
+            size_t flagAt[4];
+            {
+                static const int carryOf[4] = { 0, 1, 2, 3 };
+                static const uint32_t mergeOf[4] = { 0x8D5, 0x8D5, 0x8D5, 0x8D4 };
+
+                for (int k = 0; k < 4; k++)
+                {
+                    flagAt[k] = mark();
+                    t.BuildFlags(carryOf[k], k != 0, k != 0, 0x8D5);
+                    t.MergeFlags(mergeOf[k]);
+                    t.I(0xD65F03C0u);                                                               // ret
+                }
+            }
+
             // вход в блок: пролог (одинаковый у всех блоков), затем br x1 — тело блока
             size_t entryAt = mark();
             t.Prologue(Parity.v);
@@ -1094,6 +1276,8 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
                 tLookupReg = p + lookupRegAt;
                 tFail = p + failAt;
                 tRetry = p + retryAt;
+                for (int i = 0; i < 10; i++) tHost[i] = p + hostAt[i];
+                for (int i = 0; i < 4; i++) tFlags[i] = p + flagAt[i];
                 tChainC = p + chainCAt;
                 tChainU = p + chainUAt;
                 tUnlinkC = p + unlinkCAt;
@@ -1115,7 +1299,7 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
 
         if (thunks && !NoThunks() && !noIslands && jit && jit->code && jit->islandStride && !jit->islandsFilled && thunkLen <= jit->islandBytes)
         {
-            for (size_t at = jit->islandStride; at + jit->islandBytes <= jit->size; at += jit->islandStride)
+            for (size_t at = 0; at + jit->islandBytes <= jit->size; at += jit->islandStride)
             {
                 std::memcpy(jit->code + at, thunks, thunkLen);
                 __builtin___clear_cache((char*)jit->code + at, (char*)jit->code + at + thunkLen);
@@ -1135,6 +1319,14 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
             a.lookupRegThunk = tLookupReg;
             a.failThunk = tFail;
             a.retryThunk = noRetry ? nullptr : tRetry;
+
+            // Host64 через общую подпрограмму. Отладка: DIMOBOX_NOHOSTTHUNK=1 — проверка в самом блоке, как раньше
+            static const bool noHostThunk = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_NOHOSTTHUNK"); bool r = v != nullptr; free(v); return r; }();
+            for (int i = 0; i < 10; i++) a.hostThunks[i] = noHostThunk ? nullptr : tHost[i];
+
+            // сборка флагов через общую подпрограмму. Отладка: DIMOBOX_NOFLAGTHUNK=1 — в самом блоке, как раньше
+            static const bool noFlagThunk = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_NOFLAGTHUNK"); bool r = v != nullptr; free(v); return r; }();
+            for (int i = 0; i < 4; i++) a.flagThunks[i] = noFlagThunk ? nullptr : tFlags[i];
 
             // компактные хвосты сцепки. Отладка: DIMOBOX_NOCHAINTHUNK=1
             static const bool noChainThunk = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_NOCHAINTHUNK"); bool r = v != nullptr; free(v); return r; }();
@@ -1371,6 +1563,19 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
         uint64_t rip = high | ip;
         uint32_t n = count;
 
+        // блок с цикла обнуления страниц Windows: сначала итерации разом (PcCpu::JitZeroLoop), остаток — обычным телом.
+        // Только в начале блока: флаги и регистры там уже в PcCpu/W29, а JNZ цикла возвращается сюда же
+        if (count == 0 && !crossOnly)
+        {
+            if (uint32_t zl = ZeroLoopLen(start, 0x1000 - pos))
+            {
+                a.Call((const void*)&PcCpu::JitZeroLoop);
+                size_t more = a.Cbz(0);
+                a.ExitAt(ip + zl, 1);
+                a.Patch(more);
+            }
+        }
+
         // префиксы: сегменты (FS/GS — база), LOCK (одно ядро — не нужен), REX — последним
         uint32_t k = 0;
         int segBase = 0;            // 0 — нет, 1 — FS, 2 — GS
@@ -1379,6 +1584,7 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
         bool f2 = false;
         bool p66 = false;
         bool p67 = false;
+        bool lockPrefix = false;
 
         // до 14 префиксов: выравнивающий NOP компиляторов — «66 66 66 66 66 66 0F 1F 84 00…» (сотни тысяч за загрузку
         // Windows); у остальных команд лишние префиксы всё равно отсекаются проверками ниже
@@ -1386,7 +1592,8 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
         {
             uint8_t b = start[k];
 
-            if (b == 0x2E || b == 0x3E || b == 0x26 || b == 0x36 || b == 0xF0) {}
+            if (b == 0xF0) lockPrefix = true;
+            else if (b == 0x2E || b == 0x3E || b == 0x26 || b == 0x36) {}
             else if (b == 0x64) segBase = 1;
             else if (b == 0x65) segBase = 2;
             else if (b == 0xF3) f3 = true;
@@ -1537,6 +1744,36 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
         if (p66 && !(nopLike || sseAny || sse66 || word16 || sseMovd || sseNeon)) bad = true;
         if (sse66 && !p66 && !f3) bad = true;       // MMX-формы — интерпретатором
 
+        // SMP: частые LOCK-команды с памятью (32/64 бита) и XCHG — атомарными командами ARMv8.1 LSE прямо в блоке
+        // (ядро Windows: 250–500 тыс./с на процессор); остальные LOCK и XCHG с памятью — атомарно в интерпретаторе
+        // (прямо из блока), PAUSE — интерпретатором (он отдаёт ядро хоста в циклах ожидания)
+        bool lseLock = false;
+
+        if (smp && LseAtomics() && !f2 && !f3 && !p67)
+        {
+            const int sub = (p[1] >> 3) & 7;
+            const bool mem1 = (p[1] >> 6) != 3;
+
+            // 8, 16, 32 и 64 бита (у LSE есть варианты B/H/W/X)
+            if (lockPrefix)
+            {
+                lseLock = (op == 0x0F && (op2 == 0xB0 || op2 == 0xB1 || op2 == 0xC0 || op2 == 0xC1) && (p[2] >> 6) != 3) ||
+                    ((op == 0x00 || op == 0x01 || op == 0x08 || op == 0x09 || op == 0x20 || op == 0x21 || op == 0x28 || op == 0x29 ||
+                        op == 0x30 || op == 0x31) && mem1) ||
+                    ((op == 0x80 || op == 0x81 || op == 0x83) && mem1 && (sub == 0 || sub == 1 || sub == 4 || sub == 5 || sub == 6)) ||
+                    ((op == 0xFE || op == 0xFF) && mem1 && sub <= 1) ||
+                    // BTS/BTR/BTC [m], imm8 (спин-блокировки ядра) и CMPXCHG16B (списки без блокировок)
+                    (op == 0x0F && op2 == 0xBA && (p[2] >> 6) != 3 && ((p[2] >> 3) & 7) >= 5) ||
+                    (!p66 && op == 0x0F && op2 == 0xC7 && (p[2] >> 6) != 3 && ((p[2] >> 3) & 7) == 1 && (rex & 8));
+            }
+            else
+            {
+                lseLock = (op == 0x86 || op == 0x87) && mem1;
+            }
+        }
+
+        if (smp && !lseLock && (lockPrefix || ((op == 0x86 || op == 0x87) && (p[1] >> 6) != 3) || (f3 && op == 0x90))) bad = true;
+
         Op64 o;
         int reg = 0;
 
@@ -1617,6 +1854,18 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
         bool flagsDead = false;
         bool flagsDeadJcc = false;
         uint32_t flagsLive = 0x8D5;
+        // MOV/LEA/PUSH/POP не меняют арифметические флаги, и их генераторы
+        // не используют flagsLive. Не сканируем за ними до 40 следующих команд.
+        static const bool noFlagless = []() { char* v = nullptr; size_t n = 0; _dupenv_s(&v, &n, "DIMOBOX_NOFLAGLESS64"); bool r = v != nullptr; free(v); return r; }();
+        const bool flagless = !noFlagless && ((op >= 0x88 && op <= 0x8F) || (op >= 0xB0 && op <= 0xBF) ||
+            (op >= 0x50 && op <= 0x5F) || op == 0x63 || op == 0x68 || op == 0x6A ||
+            (op >= 0x90 && op <= 0x99) || (op >= 0xA0 && op <= 0xA3) || op == 0xC6 || op == 0xC7 ||
+            // Переходы читают уже готовые флаги, вычислять их живость после перехода незачем.
+            bndBranch || nopLike || endbr || sseAny || sse66 || sseMovd ||
+            (sseNeon && op2 != 0x2E && op2 != 0x2F) ||
+            (op == 0x0F && ((op2 >= 0x40 && op2 <= 0x4F) || (op2 >= 0x90 && op2 <= 0x9F) ||
+                op2 == 0xB6 || op2 == 0xB7 || op2 == 0xBE || op2 == 0xBF)));
+        if (!flagless)
         {
             bool endsHere = false;
             uint32_t curLen = X64Length(start, endsHere);
@@ -1662,13 +1911,30 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
 
                     if (kind >= 0 && NzcvCond(kind, cc) >= 0)
                     {
-                        int32_t fall = (int32_t)(curLen + jlen);
-                        flagsDeadJcc = killsFrom(fall) && killsFrom(fall + rel);
-
-                        if (!flagsDeadJcc && !noFlagLive && (int64_t)pos + fall + rel >= 0)
+                        const uint32_t fall = pos + curLen + jlen;
+                        const int64_t taken = (int64_t)fall + rel;
+                        if (fall + 16 <= 0x1000 && taken >= 0 && taken + 16 <= 0x1000)
                         {
-                            flagsDeadJcc = FlagsLiveAt64(start - pos, pos + fall, 1) == 0 &&
-                                FlagsLiveAt64(start - pos, (uint32_t)((int64_t)pos + fall + rel), 1) == 0;
+                            // FlagsLiveAt64 для Jcc уже обошёл обе ветви с глубиной 1.
+                            // Он распознаёт все нейтральные команды и перезаписи из
+                            // killsFrom, поэтому при попадании не сканируем байты заново.
+                            static const bool reuse = getenv("DIMOBOX_NOREUSEJCC") == nullptr;
+                            const FlagsMemo& left = gFlagsMemo[1][fall];
+                            const FlagsMemo& right = gFlagsMemo[1][(uint32_t)taken];
+                            if (reuse && !noFlagLive && gFlagsMemoBase == start - pos &&
+                                left.gen == gFlagsMemoGen && right.gen == gFlagsMemoGen)
+                            {
+                                flagsDeadJcc = (left.value | right.value) == 0;
+                            }
+                            else
+                            {
+                                flagsDeadJcc = killsFrom((int32_t)(fall - pos)) && killsFrom((int32_t)(taken - pos));
+                                if (!flagsDeadJcc && !noFlagLive)
+                                {
+                                    flagsDeadJcc = FlagsLiveAt64(start - pos, fall, 1) == 0 &&
+                                        FlagsLiveAt64(start - pos, (uint32_t)taken, 1) == 0;
+                                }
+                            }
                         }
                     }
                 }
@@ -1894,8 +2160,7 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
 
             if (!flagsDead && !flagsDeadJcc)
             {
-                a.BuildFlags(logic ? 0 : ((aluOp == 0 || aluOp == 2) ? 1 : 2), !logic, !logic, flagsLive);
-                a.MergeFlags(0x8D5 & flagsLive);
+                a.FlagsMerge(logic ? 0 : ((aluOp == 0 || aluOp == 2) ? 1 : 2), !logic, !logic, flagsLive, 0x8D5 & flagsLive);
             }
         };
 
@@ -2004,6 +2269,231 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
             if (noFold) a.LoadHostN(0, 64); else a.LoadHostR(0, 64);
         };
 
+        // серия PUSH/POP подряд (пролог и эпилог функций: push rbx; push rsi; push rdi; push r12…): одна проверка кэша
+        // страниц на весь диапазон стека, дальше — простые ldr/str (было ~10 команд ARM на каждую). Диапазон через
+        // границу страницы или промах — запасной путь: интерпретатор выполнит первую команду и блок выйдет (RIP не тот).
+        // Возвращает длину серии от опкода (0 — не серия). Отладка: DIMOBOX_NOSTACKRUN=1
+        auto pushPopRun = [&](bool push) -> uint32_t
+        {
+            static const bool noRun = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_NOSTACKRUN"); bool r = v != nullptr; free(v); return r; }();
+            int hs = noFold ? -1 : cachedReg(ESP, 64);
+
+            if (noRun || hs < 0 || crossOnly || p66 || f2 || f3 || segBase || lockPrefix || (rex & 0x0E))
+            {
+                return 0;
+            }
+
+            int regs[8];
+            int nRegs = 0;
+            uint32_t runLen = 0;
+            const uint8_t* q = p;
+
+            while (nRegs < 8 && count + (uint32_t)nRegs < 64)
+            {
+                uint32_t kk = 0;
+                uint8_t rx = 0;
+
+                // первая команда: REX уже разобран (rex); дальше — только REX без R/X (W ничего не меняет)
+                if (nRegs > 0 && (q[0] & 0xF0) == 0x40)
+                {
+                    rx = q[0];
+                    kk = 1;
+                }
+                else if (nRegs == 0)
+                {
+                    rx = rex;
+                }
+
+                if (rx & 0x06) break;
+                if (pos + k + runLen + kk + 1 > 0x1000) break;
+
+                uint8_t o2 = q[kk];
+                if (push ? (o2 < 0x50 || o2 > 0x57) : (o2 < 0x58 || o2 > 0x5F)) break;
+
+                int r = (o2 & 7) | ((rx & 1) ? 8 : 0);
+                if (r == ESP) break;
+
+                regs[nRegs++] = r;
+                runLen += kk + 1;
+                q += kk + 1;
+            }
+
+            if (nRegs < 2)
+            {
+                return 0;
+            }
+
+            const int bytes = 8 * nRegs;
+
+            if (push) a.SubImmX(2, hs, (uint32_t)bytes); else a.MovXR(2, hs);
+            a.Host64(push, bytes, fail, true);
+            a.AddX3(4, 4, 2);                                       // X4 — адрес нижнего слова в памяти хоста
+
+            for (int i = 0; i < nRegs; i++)
+            {
+                // TSO (SMP): барьер перед каждым обращением, как у отдельных команд (первый поставил Host64)
+                if (a.tso && i > 0) a.I(push ? 0xD5033BBFu : 0xD50339BFu);
+
+                // PUSH: первая команда пишет в самое верхнее слово
+                uint32_t slot = push ? (uint32_t)(nRegs - 1 - i) : (uint32_t)i;
+                int h = cachedReg(regs[i], 64);
+
+                if (push)
+                {
+                    if (h < 0) { a.LoadG(1, regs[i], 64, true); h = 1; }
+                    a.I(0xF9000000u | (slot << 10) | (4u << 5) | (uint32_t)h);     // str xh, [x4, #8 * slot]
+                }
+                else if (h >= 0)
+                {
+                    a.I(0xF9400000u | (slot << 10) | (4u << 5) | (uint32_t)h);     // ldr xh, [x4, #8 * slot]
+                }
+                else
+                {
+                    a.I(0xF9400000u | (slot << 10) | (4u << 5) | 0u);              // ldr x0, [x4, #8 * slot]
+                    a.StoreG(regs[i], 0, 64, true);
+                }
+            }
+
+            if (push) a.MovXR(hs, 2); else a.AddImmX(hs, 2, (uint32_t)bytes);
+
+            // команды серии — в счёт блока (последнюю добавит общий count++)
+            count += (uint32_t)(nRegs - 1);
+            return runLen;
+        };
+
+        // серия 64-битных MOV r, [база + смещение] (или MOV [база + смещение], r) с одной базой без индекса: сохранение и
+        // восстановление регистров через [rsp+N], чтение полей одной структуры. Одна проверка кэша страниц на весь
+        // диапазон (до 64 байт, смещения кратны 8 от наименьшего), дальше ldr/str. Промах или диапазон через границу
+        // страницы — запасной путь первой команды и выход из блока. Отладка: DIMOBOX_NOMOVRUN=1
+        auto movRun = [&]() -> uint32_t
+        {
+            static const bool noRun = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_NOMOVRUN"); bool r = v != nullptr; free(v); return r; }();
+
+            if (noRun || noFold || crossOnly || p66 || f2 || f3 || segBase || lockPrefix || !a.regCache)
+            {
+                return 0;
+            }
+
+            const bool store = op == 0x89;
+            int regs[8];
+            int64_t disps[8];
+            int nRegs = 0, base = -1;
+            uint32_t runLen = 0;
+            const uint8_t* q = p;                   // опкод текущей команды серии
+            uint8_t rx = rex;
+
+            while (nRegs < 8 && count + (uint32_t)nRegs < 64)
+            {
+                if (nRegs > 0)
+                {
+                    // следующая: только REX.W (+R/B) и тот же опкод
+                    if ((q[0] & 0xFA) != 0x48 || pos + k + runLen + 16 > 0x1000) break;
+                    rx = q[0];
+                    if (q[1] != op) break;
+                    q++;
+                }
+
+                Op64 oi;
+                int ri = 0;
+                uint32_t ml = JitModRM64(q + 1, rx, oi, ri);
+
+                if (oi.isReg || oi.ripRel || oi.index >= 0 || oi.base < 0) break;
+                if (nRegs == 0) base = oi.base;
+                else if (oi.base != base) break;
+
+                // загрузка в саму базу: дальше база другая — она последняя в серии
+                regs[nRegs] = ri;
+                disps[nRegs] = oi.disp;
+                nRegs++;
+                runLen += (nRegs > 1 ? 1u : 0u) + 1 + ml;
+                q += 1 + ml;
+
+                if (!store && ri == base) break;
+            }
+
+            if (nRegs < 2)
+            {
+                return 0;
+            }
+
+            int64_t lo = disps[0], hi = disps[0];
+
+            for (int i = 1; i < nRegs; i++)
+            {
+                lo = std::min(lo, disps[i]);
+                hi = std::max(hi, disps[i]);
+            }
+
+            // смещения кратны 8 от наименьшего, диапазон не больше 64 байт (размер в retry-стабе — 6 бит)
+            while (nRegs >= 2)
+            {
+                bool okRun = hi + 8 - lo <= 64;
+                for (int i = 0; i < nRegs && okRun; i++) okRun = ((disps[i] - lo) & 7) == 0;
+                if (okRun) break;
+
+                // укоротить серию с конца
+                nRegs--;
+                uint32_t cut = 0;
+                {
+                    // пересчитать длину: заново пройти первые nRegs команд
+                    const uint8_t* r = p;
+                    for (int i = 0; i < nRegs; i++)
+                    {
+                        if (i > 0) { r++; cut++; }
+                        Op64 oi;
+                        int ri = 0;
+                        uint32_t ml = JitModRM64(r + 1, i == 0 ? rex : r[-1], oi, ri);
+                        cut += 1 + ml;
+                        r += 1 + ml;
+                    }
+                }
+                runLen = cut;
+                lo = hi = disps[0];
+                for (int i = 1; i < nRegs; i++) { lo = std::min(lo, disps[i]); hi = std::max(hi, disps[i]); }
+            }
+
+            if (nRegs < 2)
+            {
+                return 0;
+            }
+
+            const int bytes = (int)(hi + 8 - lo);
+            bool hiB = false;
+            int hb = a.CachedG(base, 64, true, hiB);
+
+            if (hb >= 0) a.AddConstX(2, hb, lo);
+            else { a.LoadG(2, base, 64, true); a.AddConstX(2, 2, lo); }
+
+            a.Host64(store, bytes, fail, true);
+            a.AddX3(4, 4, 2);                                       // X4 — адрес [база + lo] в памяти хоста
+
+            for (int i = 0; i < nRegs; i++)
+            {
+                if (a.tso && i > 0) a.I(store ? 0xD5033BBFu : 0xD50339BFu);
+
+                uint32_t slot = (uint32_t)((disps[i] - lo) / 8);
+                int h = cachedReg(regs[i], 64);
+
+                if (store)
+                {
+                    if (h < 0) { a.LoadG(1, regs[i], 64, true); h = 1; }
+                    a.I(0xF9000000u | (slot << 10) | (4u << 5) | (uint32_t)h);     // str xh, [x4, #8 * slot]
+                }
+                else if (h >= 0)
+                {
+                    a.I(0xF9400000u | (slot << 10) | (4u << 5) | (uint32_t)h);     // ldr xh, [x4, #8 * slot]
+                }
+                else
+                {
+                    a.I(0xF9400000u | (slot << 10) | (4u << 5) | 0u);              // ldr x0, [x4, #8 * slot]
+                    a.StoreG(regs[i], 0, 64, true);
+                }
+            }
+
+            count += (uint32_t)(nRegs - 1);
+            return runLen;
+        };
+
         // SF ZF PF по X0 (bits 32/64) -> W5
         auto szp = [&](int bits)
         {
@@ -2011,7 +2501,7 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
             a.Cset(6, EQ); a.Orr(5, 5, 6, 6);
             a.Cset(6, MI); a.Orr(5, 5, 6, 7);
             a.Ubfx(6, 0, 0, 8);
-            a.I(0x38606800u | (6u << 16) | (20u << 5) | 6u);
+            a.LoadParity6();
             a.Orr(5, 5, 6, 2);
         };
 
@@ -2019,7 +2509,177 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
 
         if (!bad)
         {
-            if (op < 0x40 && (op & 7) < 6 && !(((op >> 3) == 2 || (op >> 3) == 3) && !(op & 1)))
+            if (lseLock)
+            {
+                // LOCK op [m], ...: X4 — указатель хоста (запись), невыровненный — интерпретатору. Атомарная команда
+                // возвращает старое значение в X3, флаги — обычным alu по нему (как у x86 — по значению до записи)
+                const bool byteOp = (op < 0x40 && !(op & 1)) || op == 0x80 || op == 0x86 || op == 0xFE ||
+                    (op == 0x0F && (op2 == 0xB0 || op2 == 0xC0));
+                const int bits = byteOp ? 8 : os;
+                const bool x = bits == 64;
+                const bool rx = rex != 0;           // AH..BH без REX
+                // размер в битах 31:30 атомарной команды (база дана для 32 бит: 10)
+                auto sized = [&](uint32_t base) -> uint32_t
+                {
+                    base &= 0x3FFFFFFFu;
+                    return base | (bits == 64 ? 0xC0000000u : bits == 32 ? 0x80000000u : bits == 16 ? 0x40000000u : 0u);
+                };
+                int kind = 0;           // 0 CMPXCHG, 1 XADD, 2 ALU r/m,r, 3 ALU r/m,imm, 4 INC/DEC, 5 XCHG, 6 BTS/BTR/BTC, 7 CMPXCHG16B
+                int aluOp = 0;
+                int64_t imm = 0;
+
+                if (op == 0x0F && op2 == 0xBA)
+                {
+                    modrm(2);
+                    kind = 6;
+                    aluOp = reg & 7;
+                    imm = p[len] & (bits - 1);
+                    len += 1;
+                }
+                else if (op == 0x0F && op2 == 0xC7) { modrm(2); kind = 7; }
+                else if (op == 0x0F) { modrm(2); kind = (op2 == 0xB0 || op2 == 0xB1) ? 0 : 1; }
+                else if (op == 0x86 || op == 0x87) { modrm(1); kind = 5; }
+                else if (op == 0xFE || op == 0xFF) { modrm(1); kind = 4; aluOp = (reg & 7) == 0 ? 0 : 5; }
+                else if (op == 0x80 || op == 0x81 || op == 0x83)
+                {
+                    modrm(1);
+                    kind = 3;
+                    aluOp = reg & 7;
+
+                    if (op != 0x81) { imm = (int64_t)(int8_t)p[len]; len += 1; }
+                    else if (bits == 16) { imm = (int64_t)(int16_t)(p[len] | (p[len + 1] << 8)); len += 2; }
+                    else { imm = (int64_t)imm32(p + len); len += 4; }
+                }
+                else { modrm(1); kind = 2; aluOp = op >> 3; }
+
+                {
+                    address(k + len);
+                    a.Host64(true, kind == 7 ? 16 : bits / 8, fail);
+
+                    // невыровненный — интерпретатору (атомарные команды ARM требуют выравнивания)
+                    if (bits > 8 || kind == 7)
+                    {
+                        a.I(kind == 7 ? 0xF2400C9Fu : (x ? 0xF240089Fu : bits == 32 ? 0xF240049Fu : 0xF240009Fu));   // tst x4, #(размер - 1)
+                        fail.push_back(a.BCond(NE));
+                    }
+
+                    // атомарная команда: base | Rs << 16 | Rn (x4) << 5 | Rt
+                    auto atomic = [&](uint32_t base, int rs, int rt) { a.I(sized(base) | ((uint32_t)rs << 16) | (4u << 5) | (uint32_t)rt); };
+
+                    if (kind == 6)
+                    {
+                        // BTS/BTR/BTC: маска бита, старое значение -> X3, CF = старый бит (остальные флаги не меняются)
+                        a.MovX(9, 1ull << imm);
+                        atomic(aluOp == 5 ? 0xB8E03000u : (aluOp == 6 ? 0xB8E01000u : 0xB8E02000u), 9, 3);
+                        a.UbfxX(5, 3, (int)imm, 1);
+                        a.MergeFlags(0x001);
+                    }
+                    else if (kind == 7)
+                    {
+                        // CMPXCHG16B: CASPAL x0:x1 (RDX:RAX -> старое), x6:x7 (RCX:RBX); ZF = совпало. RDX:RAX = старое
+                        // (при совпадении это то же значение)
+                        a.LoadG(0, EAX, 64, true);
+                        a.LoadG(1, EDX, 64, true);
+                        a.LoadG(6, EBX, 64, true);
+                        a.LoadG(7, ECX, 64, true);
+                        a.MovXR(10, 0);
+                        a.MovXR(11, 1);
+                        a.I(0x4860FC00u | (0u << 16) | (4u << 5) | 6u);           // caspal x0, x1, x6, x7, [x4]
+                        a.EorX(12, 0, 10);
+                        a.EorX(13, 1, 11);
+                        a.OrrX(12, 12, 13);
+                        a.I(0xF100019Fu);                                         // cmp x12, #0
+                        a.I(0x1A9F17E5u);                                         // cset w5, eq
+                        a.I(0x531A64A5u);                                         // lsl w5, w5, #6: ZF
+                        a.MergeFlags(0x040);
+                        a.StoreG(EAX, 0, 64, true);
+                        a.StoreG(EDX, 1, 64, true);
+                    }
+                    else if (kind == 0)
+                    {
+                        // CMPXCHG: CASAL x9 (ожидаемое -> старое), x1 (новое)
+                        a.LoadG(0, EAX, bits, true);
+                        a.LoadG(1, reg, bits, rx);
+                        a.MovXR(9, 0);
+                        a.I(sized(0x88E0FC00u) | (9u << 16) | (4u << 5) | 1u);
+                        a.MovXR(3, 9);
+                        a.MovXR(1, 9);
+                        alu(7, bits);
+                        a.I((x ? 0xB5000000u : 0x35000000u) | 0u);               // cbnz: не равно — RAX = старое
+                        size_t ne = a.Pos() - 1;
+                        size_t over = a.B();
+                        a.Patch(ne);
+                        a.StoreG(EAX, 3, bits, true);
+                        a.Patch(over);
+                    }
+                    else if (kind == 5)
+                    {
+                        a.LoadG(1, reg, bits, rx);
+                        atomic(0xB8E08000u, 1, 3);                               // SWPAL
+                        a.StoreG(reg, 3, bits, rx);
+                    }
+                    else
+                    {
+                        // операнд -> X1
+                        if (kind == 1 || kind == 2) a.LoadG(1, reg, bits, rx);
+                        else if (kind == 3) a.MovX(1, x ? (uint64_t)imm : (uint64_t)(uint32_t)imm);
+                        else a.MovX(1, 1);
+
+                        switch (aluOp)
+                        {
+                        case 0: atomic(0xB8E00000u, 1, 3); break;                // LDADDAL
+                        case 1: atomic(0xB8E03000u, 1, 3); break;                // LDSETAL (OR)
+                        case 6: atomic(0xB8E02000u, 1, 3); break;                // LDEORAL (XOR)
+                        case 4:                                                  // AND: LDCLRAL с ~операнд
+                            a.I((x ? 0xAA2103E9u : 0x2A2103E9u));               // mvn x9, x1
+                            atomic(0xB8E01000u, 9, 3);
+                            break;
+                        default:                                                 // SUB: LDADDAL с -операнд
+                            a.I((x ? 0xCB0103E9u : 0x4B0103E9u));               // neg x9, x1
+                            atomic(0xB8E00000u, 9, 3);
+                            break;
+                        }
+
+                        a.MovXR(0, 3);
+
+                        if (kind == 4)
+                        {
+                            // INC/DEC: флаги как у обычного INC/DEC (CF прежний)
+                            a.MovXR(12, 0);
+                            a.MovX(1, 1);
+
+                            if (bits == 8 || bits == 16)
+                            {
+                                int sh = 32 - bits;
+                                a.Lsl(10, 0, sh); a.Lsl(11, 1, sh);
+                                if (aluOp == 0) a.Adds(10, 10, 11); else a.Subs(10, 10, 11);
+                                a.Lsr(0, 10, sh);
+                            }
+                            else if (x) { if (aluOp == 0) a.AddsX(0, 0, 1); else a.SubsX(0, 0, 1); }
+                            else { if (aluOp == 0) a.Adds(0, 0, 1); else a.Subs(0, 0, 1); }
+
+                            if (!flagsDead && !flagsDeadJcc)
+                            {
+                                a.FlagsMerge(3, true, true, flagsLive, 0x8D4 & flagsLive);
+                            }
+
+                            nzcvKind = 3;
+                        }
+                        else
+                        {
+                            alu(aluOp, bits);
+                        }
+
+                        if (kind == 1)
+                        {
+                            a.StoreG(reg, 3, bits, rx);                          // XADD: регистр = старое значение
+                        }
+                    }
+
+                    native = true;
+                }
+            }
+            else if (op < 0x40 && (op & 7) < 6 && !(((op >> 3) == 2 || (op >> 3) == 3) && !(op & 1)))
             {
                 int aluOp = op >> 3, form = op & 7;
                 int bits = (form & 1) ? os : 8;
@@ -2183,6 +2843,10 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
 
                 native = true;
             }
+            else if ((op == 0x89 || op == 0x8B) && W && (len = movRun()) != 0)
+            {
+                native = true;
+            }
             else if (op >= 0x88 && op <= 0x8B)
             {
                 int bits = (op & 1) ? os : 8;
@@ -2296,6 +2960,10 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
                     native = true;
                 }
             }
+            else if (op >= 0x50 && op <= 0x57 && (len = pushPopRun(true)) != 0)
+            {
+                native = true;
+            }
             else if (op >= 0x50 && op <= 0x57)
             {
                 int from = (op & 7) | ((rex & 1) ? 8 : 0);
@@ -2312,6 +2980,10 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
                 }
 
                 len = 1;
+                native = true;
+            }
+            else if (op >= 0x58 && op <= 0x5F && (len = pushPopRun(false)) != 0)
+            {
                 native = true;
             }
             else if (op >= 0x58 && op <= 0x5F)
@@ -2663,7 +3335,7 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
                     a.Cset(6, EQ); a.Orr(5, 5, 6, 6);
                     a.Cset(6, MI); a.Orr(5, 5, 6, 7);
                     a.Ubfx(6, 0, 0, 8);
-                    a.I(0x38606800u | (6u << 16) | (20u << 5) | 6u);
+                    a.LoadParity6();
                     a.Orr(5, 5, 6, 2);
                     a.MergeFlags(0x8D5);
 
@@ -2765,7 +3437,7 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
                         a.Cset(6, EQ); a.Orr(5, 5, 6, 6);
                         a.Cset(6, MI); a.Orr(5, 5, 6, 7);
                         a.Ubfx(6, 0, 0, 8);
-                        a.I(0x38606800u | (6u << 16) | (20u << 5) | 6u);
+                        a.LoadParity6();
                         a.Orr(5, 5, 6, 2);
                     };
 
@@ -3001,8 +3673,7 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
 
                     if (!flagsDead && !flagsDeadJcc)
                     {
-                        a.BuildFlags(3, true, true, flagsLive);
-                        a.MergeFlags(0x8D4 & flagsLive);
+                        a.FlagsMerge(3, true, true, flagsLive, 0x8D4 & flagsLive);
                     }
 
                     storeE(bits);
@@ -3269,8 +3940,13 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
             }
             else if (op == 0x0F && op2 == 0xAE && (p[2] >> 6) == 3 && ((p[2] >> 3) & 7) >= 5)
             {
-                len = 3;            // LFENCE/MFENCE/SFENCE: одно ядро — ничего
+                len = 3;            // LFENCE/MFENCE/SFENCE: одно ядро — ничего; несколько — dmb ish
                 native = true;
+
+                if (smpLive)
+                {
+                    a.I(0xD5033BBFu);
+                }
             }
             else if (sseNeon)
             {
@@ -3676,8 +4352,6 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
                 bool logic = op2 == 0x54 || op2 == 0x56 || op2 == 0x57 || op2 == 0xDB || op2 == 0xEB || op2 == 0xEF;
                 bool aligned = !(op2 == 0x10 || op2 == 0x11 || (f3 && (op2 == 0x6F || op2 == 0x7F)));
 
-                auto xmmPtr = [&](int i) { a.MovX(17, (uint64_t)(int64_t)off(&xmm[i])); a.AddX3(17, 19, 17); };
-
                 if (!((op2 == 0x2B || op2 == 0xE7) && o.isReg))
                 {
                     a.Field(0, 9, off(&cr0));
@@ -3693,27 +4367,25 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
 
                     if (store)
                     {
-                        xmmPtr(reg);
-                        a.I(0x3DC00000u | (17u << 5) | 0u);                     // ldr q0, [x17]
-                        if (o.isReg) xmmPtr(o.reg & 15);
-                        a.I(0x3D800000u | ((o.isReg ? 17u : 4u) << 5) | 0u);    // str q0
+                        a.XmmQ(false, 0, off(&xmm[reg]));
+                        if (o.isReg) a.XmmQ(true, 0, off(&xmm[o.reg & 15]));
+                        else a.I(0x3D800000u | (4u << 5));
                     }
                     else
                     {
-                        if (o.isReg) xmmPtr(o.reg & 15);
-                        a.I(0x3DC00000u | ((o.isReg ? 17u : 4u) << 5) | 1u);    // ldr q1 (источник)
-                        xmmPtr(reg);
+                        if (o.isReg) a.XmmQ(false, 1, off(&xmm[o.reg & 15]));
+                        else a.I(0x3DC00000u | (4u << 5) | 1u);
 
                         if (logic)
                         {
-                            a.I(0x3DC00000u | (17u << 5) | 0u);
+                            a.XmmQ(false, 0, off(&xmm[reg]));
                             uint32_t vop = (op2 == 0x57 || op2 == 0xEF) ? 0x6E201C00u : ((op2 == 0x54 || op2 == 0xDB) ? 0x4E201C00u : 0x4EA01C00u);
                             a.I(vop | (1u << 16) | (0u << 5) | 0u);            // eor/and/orr v0.16b, v0.16b, v1.16b
-                            a.I(0x3D800000u | (17u << 5) | 0u);
+                            a.XmmQ(true, 0, off(&xmm[reg]));
                         }
                         else
                         {
-                            a.I(0x3D800000u | (17u << 5) | 1u);
+                            a.XmmQ(true, 1, off(&xmm[reg]));
                         }
                     }
 
@@ -3725,7 +4397,6 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
                 // MOVD/MOVQ: 7E — r/m = младшие 32/64 бита XMM; 6E — XMM = r/m с нулями выше
                 modrm(2);
                 int bits = W ? 64 : 32;
-                auto xmmPtr = [&](int i) { a.MovX(17, (uint64_t)(int64_t)off(&xmm[i])); a.AddX3(17, 19, 17); };
 
                 a.Field(0, 9, off(&cr0));
                 a.Ubfx(9, 9, 2, 2);
@@ -3734,17 +4405,15 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
                 if (op2 == 0x7E)
                 {
                     if (!o.isReg) { address(k + len); a.Host64(true, bits / 8, fail); }
-                    xmmPtr(reg);
-                    a.I((bits == 64 ? 0xF9400000u : 0xB9400000u) | (17u << 5) | 0u);      // ldr x0/w0, [x17]
+                    a.XmmInt(false, 0, bits, off(&xmm[reg]));
                     storeE(bits);
                 }
                 else
                 {
                     loadE(bits, false, k + len);
                     if (bits == 32) a.Mov(0, 0);
-                    xmmPtr(reg);
-                    a.I(0xF9000000u | (17u << 5) | 0u);                                    // str x0, [x17]
-                    a.I(0xF9000000u | (1u << 10) | (17u << 5) | 31u);                      // str xzr, [x17, #8]
+                    a.XmmInt(true, 0, 64, off(&xmm[reg]));
+                    a.XmmInt(true, 31, 64, off(&xmm[reg]) + 8);
                 }
 
                 native = true;
@@ -3800,6 +4469,23 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
 
                     a.StoreG(reg, 0, os, true);
                     native = true;
+                }
+                else if (op2 == 0xC3)
+                {
+                    // MOVNTI m32/m64, r — обычная запись (подсказка «мимо кэша» нам не нужна). Ядро Windows x64 обнуляет
+                    // и копирует ею страницы: DIMOBOX_JITSTAT на телефоне — 405 млн команд за запуск через интерпретатор.
+                    // Регистровая форма и префикс 66 — #UD, их оставляем интерпретатору
+                    modrm(2);
+
+                    if (!o.isReg && os != 16)
+                    {
+                        int bits = W ? 64 : 32;
+                        a.LoadG(1, reg, bits, rex != 0);
+                        address(k + len);
+                        a.Host64(true, bits / 8, fail, !noFold);
+                        if (noFold) a.StoreHostN(1, bits); else a.StoreHostR(1, bits);
+                        native = true;
+                    }
                 }
                 else if (op2 == 0xAF)
                 {
@@ -3907,7 +4593,7 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
                     len = 3;
                     a.I(0xF24102BFu);                                         // tst x21, #1 << 63 (кольцо 3)
                     fail.push_back(a.BCond(NE));
-                    a.Field(0, 0, off(m.lapic.TprPtr()));
+                    a.Field(0, 0, off(lapic->TprPtr()));
                     a.Ubfx(0, 0, 4, 4);
                     a.StoreG((p[2] & 7) | ((rex & 1) ? 8 : 0), 0, 64, true);
                     native = true;
@@ -3954,20 +4640,28 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
                     a.MovW(9, 15);
                     a.And(0, 0, 9);
                     a.Orr(0, 31, 0, 4);                                       // w0 = (v & 15) << 4
-                    a.Field(0, 10, off(m.lapic.TprPtr()));                    // старый TPR
-                    a.Field(1, 0, off(m.lapic.TprPtr()));
+                    a.Field(0, 10, off(lapic->TprPtr()));                    // старый TPR
+                    a.Field(1, 0, off(lapic->TprPtr()));
                     // pending APIC пересчитывает помощник: при понижении всегда, при повышении — только если
                     // прерывание было доступно (повышение могло его закрыть); иначе флаг не меняется
                     a.Subs(31, 10, 0);
                     size_t lowered = a.BCond(HI);                             // old > now
-                    a.Field(2, 9, off(m.lapic.PendingPtr()));
+                    a.Field(2, 9, off(lapic->PendingPtr()));
                     size_t idle = a.Cbz(9);
                     a.Patch(lowered);
                     a.Call((const void*)&PcCpu::JitCr8Lowered);
+                    // прерывание стало доступно — выйти сразу за этой командой: x86 берёт его до следующей.
+                    // Иначе блок идёт дальше, а в нём часто следующий MOV CR8 снова поднимает IRQL (цикл ожидания ядра
+                    // Win7 x64 «опустить IRQL, чтобы пришёл APC, поднять обратно»), и запрос не придёт никогда:
+                    // вечный цикл на одном процессоре (SMP: APC шлёт другой процессор) — зависание установки и входа
+                    a.Field(2, 10, a.stopOff);
+                    size_t calm = a.Cbz(10);
+                    a.ExitAt(ip + k + len, n + 1);
+                    a.Patch(calm);
                     a.Patch(idle);
                     native = true;
                 }
-                else if (op2 == 0x31 && !p66 && !(Off10() & 4))
+                else if (op2 == 0x31 && m.config.tscEnabled && !p66 && !(Off10() & 4))
                 {
                     // RDTSC: монотонный виртуальный TSC (EDX:EAX), как интерпретатор
                     len = 2;
@@ -4233,7 +4927,7 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
                 a.I(0x94000000u);                                   // bl retry
                 size_t params = a.Pos();
                 int32_t resumeRel = (int32_t)(s.resume - params) * 4;
-                a.Quad((uint32_t)resumeRel | (((uint64_t)((s.bytes << 1) | s.write | (s.fold << 7))) << 56));
+                a.Quad((uint32_t)resumeRel | (((uint64_t)(((s.bytes - 1) << 1) | s.write | (s.fold << 7))) << 56));
                 stubFix.push_back({ s.bcond, stub, params });
             }
 
@@ -4358,7 +5052,7 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
             size_t params = a.Pos();
             int32_t resumeRel = (int32_t)(s.resume - params) * 4;
             a.relFix.push_back({ params, params });
-            a.Quad((uint32_t)resumeRel | (((uint64_t)((s.bytes << 1) | s.write | (s.fold << 7))) << 56));
+            a.Quad((uint32_t)resumeRel | (((uint64_t)(((s.bytes - 1) << 1) | s.write | (s.fold << 7))) << 56));
             stubFix.push_back({ s.bcond, stub, params });
         }
 
@@ -4576,7 +5270,7 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
 
         while (k > 0 && k * stride + jit->islandBytes > jit->size) k--;
 
-        const uint8_t* base = k == 0 ? thunks64Base : jit->code + k * stride;
+        const uint8_t* base = jit->code + k * stride;
         const uint8_t* target = base + ((const uint8_t*)fs.second - thunks64Base);
         int64_t rel = ((intptr_t)target - (intptr_t)site) / 4;
 

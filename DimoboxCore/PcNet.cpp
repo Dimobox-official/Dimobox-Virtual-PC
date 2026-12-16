@@ -6,6 +6,10 @@
 #include <windows.h>
 #ifdef _WIN32
 #include <icmpapi.h>
+#elif defined(__ANDROID__)
+#include <android/multinetwork.h>
+#include <dlfcn.h>
+#include <poll.h>
 #endif
 
 #include "PcNet.h"
@@ -31,6 +35,12 @@ namespace
     const uint32_t NetGateway = 0x0A000202;    // 10.0.2.2
     const uint32_t NetDns = 0x0A000203;        // 10.0.2.3
     const uint8_t GatewayMac[6] = { 0x52, 0x54, 0x00, 0x12, 0x35, 0x02 };
+
+    uint32_t HostAddress(uint32_t dst, uint16_t port, uint32_t dns)
+    {
+        if (dst == NetDns && port == 53) return dns; // UDP и повтор усечённого ответа по TCP
+        return dst == NetGateway ? 0x7F000001 : dst;
+    }
 
     double NowMs()
     {
@@ -139,12 +149,15 @@ struct PcNat::Tcp
     std::vector<uint8_t> unacked;   // отправлено гостю, ещё не подтверждено
     double lastSend = 0;
 
+    bool inbound = false;
+    double started = 0;
     bool connecting = true;
     bool established = false;
     bool hostClosed = false;
     bool finSent = false;
     bool guestClosed = false;
     bool dead = false;
+    bool ready = true;
 };
 
 
@@ -177,6 +190,204 @@ struct PcNat::PingShared
 };
 
 
+struct PcNat::Forward
+{
+    SOCKET sock = INVALID_SOCKET;
+    PcPortForward rule;
+    ~Forward() { if (sock != INVALID_SOCKET) closesocket(sock); }
+};
+struct PcNat::Peer
+{
+    SOCKET listener = INVALID_SOCKET;
+    sockaddr_in remote{};
+    uint16_t guestPort = 0, proxyPort = 0;
+    double lastUse = 0;
+};
+
+#ifdef __ANDROID__
+// С Android 10 DNS через системный резолвер учитывает смену сети и Private DNS.
+// Явный IPv4 из настроек ВМ и старые версии Android используют обычные сокеты.
+struct PcNat::AndroidSockets
+{
+    struct Query
+    {
+        int fd;
+        uint32_t guestIp;
+        uint16_t guestPort;
+        double started;
+        std::vector<uint8_t> question;
+    };
+    std::vector<Query> queries;
+    std::vector<pollfd> fds;
+    void* lib = nullptr;
+    int (*submit)(net_handle_t, const uint8_t*, size_t, uint32_t) = nullptr;
+    int (*result)(int, int*, uint8_t*, size_t) = nullptr;
+    void (*cancel)(int) = nullptr;
+
+    explicit AndroidSockets(bool automatic)
+    {
+        if (!automatic) return;
+        lib = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
+        if (!lib) return;
+        submit = reinterpret_cast<decltype(submit)>(dlsym(lib, "android_res_nsend"));
+        result = reinterpret_cast<decltype(result)>(dlsym(lib, "android_res_nresult"));
+        cancel = reinterpret_cast<decltype(cancel)>(dlsym(lib, "android_res_cancel"));
+        if (!result || !cancel) submit = nullptr;
+    }
+
+    ~AndroidSockets()
+    {
+        for (auto& q : queries) cancel(q.fd);
+        if (lib) dlclose(lib);
+    }
+
+    static void DnsError(PcNat& nat, Query& q, bool truncated)
+    {
+        auto& msg = q.question;
+        msg[2] |= truncated ? 0x82 : 0x80; // QR, TC
+        msg[3] = (msg[3] & 0x10) | (truncated ? 0x80 : 0x82); // RA, SERVFAIL при ошибке
+        nat.SendUdp(NetDns, 53, q.guestIp, q.guestPort, msg.data(), msg.size());
+    }
+
+    void Resolve(PcNat& nat, uint32_t src, uint16_t port, const uint8_t* data, size_t length)
+    {
+        if (length < 12 || length > 1472 || (data[2] & 0x80)) return;
+        Query q{ -1, src, port, NowMs(), std::vector<uint8_t>(data, data + length) };
+        if (queries.size() >= 64) { DnsError(nat, q, false); return; }
+        queries.push_back(std::move(q));
+        Query& pending = queries.back();
+        pending.fd = submit(NETWORK_UNSPECIFIED, data, length, 0);
+        if (pending.fd < 0)
+        {
+            DnsError(nat, pending, false);
+            queries.pop_back();
+        }
+    }
+
+    // Один неблокирующий poll для всех соединений ВМ. Включая дескрипторы
+    // выше FD_SETSIZE, которые нельзя передавать в Android FD_SET.
+    size_t Check(PcNat& nat, double now)
+    {
+        fds.clear();
+        for (auto& q : queries) fds.push_back({ q.fd, POLLIN, 0 });
+        for (auto& [key, c] : nat.tcp)
+            fds.push_back({ c->sock, short(c->connecting ? POLLOUT : POLLIN), 0 });
+        for (auto& [key, u] : nat.udp) fds.push_back({ u->sock, POLLIN, 0 });
+        if (fds.empty()) return 0;
+        if (poll(fds.data(), fds.size(), 0) < 0)
+            for (auto& p : fds) p.revents = 0;
+
+        size_t index = 0;
+        for (auto it = queries.begin(); it != queries.end();)
+        {
+            Query& q = *it;
+            if (fds[index++].revents & POLLIN)
+            {
+                uint8_t answer[8192];
+                int rcode = 0;
+                // nresult сам закрывает дескриптор, в том числе при ошибке.
+                int n = result(q.fd, &rcode, answer, sizeof(answer));
+                if (n >= 12 && n <= 1472)
+                {
+                    Put16(answer, Be16(q.question.data()));
+                    nat.SendUdp(NetDns, 53, q.guestIp, q.guestPort, answer, (size_t)n);
+                }
+                else DnsError(nat, q, n > 1472 || n == -EMSGSIZE);
+            }
+            else if (fds[index - 1].revents || now - q.started >= 6000)
+            {
+                cancel(q.fd);
+                DnsError(nat, q, false);
+            }
+            else { ++it; continue; }
+            it = queries.erase(it);
+        }
+        for (auto& [key, c] : nat.tcp) c->ready = fds[index++].revents != 0;
+        return index;
+    }
+};
+#endif
+
+void PcNat::Configure(const std::string& mode, const std::string& dns, const std::string& forwards,
+    const std::string& bindAddress, const std::string& adapter)
+{
+    CloseConnections();
+    pingShared = std::make_shared<PingShared>();
+    networkError.clear();
+    enabled = false;
+    if (!PcValidateNetwork(mode,dns,bindAddress,forwards,adapter,networkError)) return;
+    if (mode == "none") return;
+    if (mode == "tap")
+    {
+        auto backend = std::make_unique<PcTap>();
+        if (!backend->Open(adapter,networkError)) return;
+        tap = std::move(backend); enabled = true; return;
+    }
+    dnsServer=hostDnsServer;
+    if (!dns.empty()) PcParseIpv4(dns,dnsServer);
+#ifdef __ANDROID__
+    androidSockets = std::make_unique<AndroidSockets>(dns.empty());
+#endif
+    std::vector<PcPortForward> rules;
+    if (!PcParsePortForwards(forwards,rules,networkError)) return;
+    uint32_t bindIp=0; PcParseIpv4(bindAddress,bindIp);
+    for (auto rule : rules)
+    {
+        auto f=std::make_unique<Forward>(); f->rule=rule;
+        f->sock=socket(AF_INET,rule.udp?SOCK_DGRAM:SOCK_STREAM,rule.udp?IPPROTO_UDP:IPPROTO_TCP);
+        sockaddr_in address{}; address.sin_family=AF_INET; address.sin_addr.s_addr=htonl(bindIp); address.sin_port=htons(rule.hostPort);
+        if (f->sock==INVALID_SOCKET || ::bind(f->sock,(sockaddr*)&address,sizeof(address))!=0 || (!rule.udp && listen(f->sock,16)!=0))
+        {
+            networkError="Не удалось открыть порт "+std::to_string(rule.hostPort)+" (код "+std::to_string(WSAGetLastError())+")";
+            listeners.clear(); return;
+        }
+        u_long nb=1; ioctlsocket(f->sock,FIONBIO,&nb); listeners.push_back(std::move(f));
+    }
+    enabled=true;
+}
+
+void PcNat::PollForward()
+{
+    double now=NowMs();
+    forwardPeers.erase(std::remove_if(forwardPeers.begin(),forwardPeers.end(),[&](const auto& p) {return now-p->lastUse>60000;}),forwardPeers.end());
+    for (auto& f : listeners)
+    {
+        for (int i=0;i<16;i++)
+        {
+            sockaddr_in remote{}; socklen_t length=sizeof(remote);
+            if (!f->rule.udp)
+            {
+                SOCKET sock=accept(f->sock,(sockaddr*)&remote,&length);
+                if (sock==INVALID_SOCKET) break;
+                if (tcp.size()>=256) {closesocket(sock); continue;}
+                u_long nb=1; ioctlsocket(sock,FIONBIO,&nb);
+                auto c=std::make_unique<Tcp>();
+                c->sock=sock; c->guestIp=NetGuest; c->guestPort=f->rule.guestPort; c->hostIp=NetGateway;
+                do {c->hostPort=nextForwardPort++; if(nextForwardPort<32768)nextForwardPort=32768;} while(tcp.count(Key(c->guestIp,c->guestPort,c->hostIp,c->hostPort)));
+                c->inbound=true; c->connecting=false; c->started=now; c->ourSeq=(uint32_t)now ^ 0x58312345u;
+                SendTcp(*c,0x02,nullptr,0); c->lastSend=now;
+                auto key=Key(c->guestIp,c->guestPort,c->hostIp,c->hostPort); tcp.emplace(key,std::move(c));
+            }
+            else
+            {
+                uint8_t bytes[2048]; int count=recvfrom(f->sock,(char*)bytes,sizeof(bytes),0,(sockaddr*)&remote,&length);
+                if (count<0) break;
+                Peer* peer=nullptr;
+                for (auto& p:forwardPeers) if (p->listener==f->sock && p->remote.sin_addr.s_addr==remote.sin_addr.s_addr && p->remote.sin_port==remote.sin_port) {peer=p.get();break;}
+                if (!peer)
+                {
+                    if(forwardPeers.size()>=256)continue;
+                    auto p=std::make_unique<Peer>(); p->listener=f->sock; p->remote=remote; p->guestPort=f->rule.guestPort;
+                    bool used=false;
+                    do {p->proxyPort=nextForwardPort++;if(nextForwardPort<32768)nextForwardPort=32768; used=false;for(auto& q:forwardPeers)if(q->proxyPort==p->proxyPort)used=true;}while(used);
+                    peer=p.get(); forwardPeers.push_back(std::move(p));
+                }
+                peer->lastUse=now; SendUdp(NetGateway,peer->proxyPort,NetGuest,peer->guestPort,bytes,count);
+            }
+        }
+    }
+}
+
 PcNat::PcNat()
 {
     WSADATA data;
@@ -207,12 +418,20 @@ PcNat::PcNat()
         dnsServer = 0x08080808;     // 8.8.8.8
     }
 
+    hostDnsServer=dnsServer;
     pingShared = std::make_shared<PingShared>();
+#ifdef __ANDROID__
+    androidSockets = std::make_unique<AndroidSockets>(true);
+#endif
 }
 
 
-PcNat::~PcNat()
+void PcNat::CloseConnections()
 {
+    listeners.clear(); forwardPeers.clear(); tap.reset();
+#ifdef __ANDROID__
+    androidSockets.reset();
+#endif
     for (auto& t : tcp)
     {
         if (t.second->sock != INVALID_SOCKET)
@@ -233,7 +452,16 @@ PcNat::~PcNat()
     {
         closesocket(p->sock);
     }
+    tcp.clear();
+    udp.clear();
+    pings.clear();
+    incoming.clear();
+}
 
+
+PcNat::~PcNat()
+{
+    CloseConnections();
     if (winsock)
     {
         WSACleanup();
@@ -243,6 +471,8 @@ PcNat::~PcNat()
 
 void PcNat::Send(const uint8_t* frame, size_t length)
 {
+    if (!enabled) return;
+    if (tap) { tap->Send(frame,length); return; }
     if (length < 14)
     {
         return;
@@ -290,7 +520,7 @@ void PcNat::Arp(const uint8_t* frame, size_t length)
     Put32(r.data() + 28, target);
     std::memcpy(r.data() + 32, frame + 22, 10);
 
-    incoming.push_back(r);
+    incoming.push_back(std::move(r));
 }
 
 
@@ -315,7 +545,7 @@ void PcNat::SendIp(uint8_t protocol, uint32_t src, uint32_t dst, const std::vect
 
     std::memcpy(ip + 20, payload.data(), payload.size());
 
-    incoming.push_back(f);
+    incoming.push_back(std::move(f));
 }
 
 
@@ -641,12 +871,27 @@ void PcNat::Dhcp(const uint8_t* d, size_t length)
 
 void PcNat::UdpOut(uint32_t src, uint16_t sport, uint32_t dst, uint16_t dport, const uint8_t* data, size_t length)
 {
+    if (dst==NetGateway && src==NetGuest)
+    {
+        for(auto& p:forwardPeers) if(p->proxyPort==dport && p->guestPort==sport)
+        {
+            sendto(p->listener,(const char*)data,(int)length,0,(sockaddr*)&p->remote,sizeof(p->remote)); p->lastUse=NowMs(); return;
+        }
+    }
+
     if (!winsock)
     {
         return;
     }
 
-    uint32_t realDst = dst == NetDns ? dnsServer : (dst == NetGateway ? 0x7F000001 : dst);
+#ifdef __ANDROID__
+    if (dst == NetDns && dport == 53 && androidSockets->submit)
+    {
+        androidSockets->Resolve(*this, src, sport, data, length);
+        return;
+    }
+#endif
+    uint32_t realDst = HostAddress(dst, dport, dnsServer);
 
     uint64_t key = Key(src, sport, dst, dport);
 
@@ -733,7 +978,7 @@ void PcNat::TcpIn(uint32_t src, uint32_t dst, const uint8_t* t, size_t n)
     uint8_t flags = t[13];
     uint16_t window = Be16(t + 14);
 
-    if (header > n)
+    if (header < 20 || header > n)
     {
         return;
     }
@@ -774,7 +1019,7 @@ void PcNat::TcpIn(uint32_t src, uint32_t dst, const uint8_t* t, size_t n)
         c->ourSeq = 0x12345678u ^ (uint32_t)(key);
         c->guestWindow = window;
 
-        uint32_t realDst = dst == NetGateway ? 0x7F000001 : dst;
+        uint32_t realDst = HostAddress(dst, dport, dnsServer);
 
         c->sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 
@@ -793,7 +1038,17 @@ void PcNat::TcpIn(uint32_t src, uint32_t dst, const uint8_t* t, size_t n)
         to.sin_addr.s_addr = htonl(realDst);
         to.sin_port = htons(dport);
 
-        connect(c->sock, (sockaddr*)&to, sizeof(to));
+        if (connect(c->sock, (sockaddr*)&to, sizeof(to)) == SOCKET_ERROR)
+        {
+            int error = WSAGetLastError();
+            if (error != WSAEWOULDBLOCK && error != WSAEINPROGRESS)
+            {
+                closesocket(c->sock);
+                c->ourSeq = 0;
+                SendTcp(*c, 0x14, nullptr, 0);
+                return;
+            }
+        }
 
         if (FILE* f = NatLog())
         {
@@ -815,6 +1070,14 @@ void PcNat::TcpIn(uint32_t src, uint32_t dst, const uint8_t* t, size_t n)
         return;
     }
 
+    if (c.inbound && !c.established)
+    {
+        if ((flags & 0x12)==0x12 && ack==c.ourSeq+1)
+        {
+            c.guestNext=seq+1; c.ourSeq++; c.established=true; SendTcp(c,0x10,nullptr,0);
+        }
+        return;
+    }
     // подтверждение наших данных
     if (flags & 0x10)
     {
@@ -831,11 +1094,14 @@ void PcNat::TcpIn(uint32_t src, uint32_t dst, const uint8_t* t, size_t n)
     if (length && seq == c.guestNext && c.established)
     {
 #ifdef MSG_NOSIGNAL
-        send(c.sock, (const char*)data, (int)length, MSG_NOSIGNAL);    // без SIGPIPE на закрытом сокете
+        int sent = send(c.sock, (const char*)data, (int)length, MSG_NOSIGNAL);    // без SIGPIPE на закрытом сокете
 #else
-        send(c.sock, (const char*)data, (int)length, 0);
+        int sent = send(c.sock, (const char*)data, (int)length, 0);
 #endif
-        c.guestNext += (uint32_t)length;
+        // Подтверждаем только принятые сокетом байты: гость повторит остаток при заполнении буфера.
+        if (sent > 0) c.guestNext += (uint32_t)sent;
+        else if (sent < 0 && WSAGetLastError() != WSAEWOULDBLOCK)
+        { c.dead = true; SendTcp(c, 0x14, nullptr, 0); return; }
         SendTcp(c, 0x10, nullptr, 0);
     }
     else if (length)
@@ -855,8 +1121,19 @@ void PcNat::TcpIn(uint32_t src, uint32_t dst, const uint8_t* t, size_t n)
 
 void PcNat::PollTcp(Tcp& c)
 {
+    if (c.dead) return;
+    if(c.inbound && !c.established)
+    {
+        if(NowMs()-c.started>10000) {c.dead=true;return;}
+        if(NowMs()-c.lastSend>1000) {SendTcp(c,0x02,nullptr,0);c.lastSend=NowMs();}
+        return;
+    }
     if (c.connecting)
     {
+#ifdef __ANDROID__
+        if (!c.ready) return;
+        bool failed = false;
+#else
         fd_set w, e;
 
         FD_ZERO(&w);
@@ -871,12 +1148,14 @@ void PcNat::PollTcp(Tcp& c)
         {
             return;
         }
+        bool failed = FD_ISSET(c.sock, &e) != 0;
+#endif
 
         // ошибка соединения: Windows ставит сокет в e, POSIX — в w с SO_ERROR
         int soError = 0;
         socklen_t soLength = sizeof(soError);
 
-        getsockopt(c.sock, SOL_SOCKET, SO_ERROR, (char*)&soError, &soLength);
+        if (getsockopt(c.sock, SOL_SOCKET, SO_ERROR, (char*)&soError, &soLength) != 0) failed = true;
 
         if (FILE* f = NatLog())
         {
@@ -884,7 +1163,7 @@ void PcNat::PollTcp(Tcp& c)
             std::fflush(f);
         }
 
-        if (FD_ISSET(c.sock, &e) || soError != 0)
+        if (failed || soError != 0)
         {
             // не удалось: RST
             c.ourSeq = 0;
@@ -903,7 +1182,7 @@ void PcNat::PollTcp(Tcp& c)
     }
 
     // данные хоста — гостю, пока гость готов принять
-    while (!c.hostClosed && c.unacked.size() < std::min<uint32_t>(c.guestWindow, 32768))
+    while (c.ready && !c.hostClosed && c.unacked.size() < std::min<uint32_t>(c.guestWindow, 32768))
     {
         uint8_t buffer[1460];
 
@@ -967,12 +1246,24 @@ void PcNat::PollTcp(Tcp& c)
 
 void PcNat::Poll()
 {
+    if (!enabled) return;
+    if (tap) {tap->Poll(incoming);return;}
+    if (!listeners.empty()) PollForward();
     if (!winsock)
     {
         return;
     }
 
+#ifdef _WIN32
     PollPing();
+#else
+    if (!pings.empty()) PollPing();
+#endif
+
+#ifdef __ANDROID__
+    if (tcp.empty() && udp.empty() && androidSockets->queries.empty()) return;
+    size_t udpIndex = androidSockets->Check(*this, NowMs());
+#endif
 
     for (auto it = tcp.begin(); it != tcp.end();)
     {
@@ -989,6 +1280,7 @@ void PcNat::Poll()
         }
     }
 
+    if (udp.empty()) return;
     double now = NowMs();
 
     for (auto it = udp.begin(); it != udp.end();)
@@ -1000,8 +1292,13 @@ void PcNat::Poll()
         socklen_t fromLength = sizeof(from);
 
         int got;
+#ifdef __ANDROID__
+        bool ready = androidSockets->fds[udpIndex++].revents != 0;
+#else
+        bool ready = true;
+#endif
 
-        while ((got = recvfrom(u.sock, (char*)buffer, sizeof(buffer), 0, (sockaddr*)&from, &fromLength)) > 0)
+        while (ready && (got = recvfrom(u.sock, (char*)buffer, sizeof(buffer), 0, (sockaddr*)&from, &fromLength)) > 0)
         {
             SendUdp(u.replyIp, ntohs(from.sin_port), u.guestIp, u.guestPort, buffer, (size_t)got);
             u.lastUse = now;
@@ -1688,6 +1985,11 @@ bool PcNatSelfTest()
 bool PcNatInternetTest(const char* host)
 {
     PcNat nat;
+#ifdef __ANDROID__
+    if (const char* dns = std::getenv("DIMOBOX_DNS"))
+        nat.Configure("user", dns, "", "127.0.0.1", "");
+    if (!nat.Error().empty()) return false;
+#endif
 
     // кадр гостя: IPv4 10.0.2.15 -> dst, протокол proto, данные body
     auto sendIp = [&](uint8_t proto, uint32_t dst, const std::vector<uint8_t>& body)
@@ -1739,6 +2041,10 @@ bool PcNatInternetTest(const char* host)
         return false;
     };
 
+#ifdef __ANDROID__
+    if (nat.androidSockets->submit) std::printf("inet: DNS via Android system resolver\n");
+    else
+#endif
     std::printf("inet: host DNS server used by NAT: %u.%u.%u.%u\n",
         nat.dnsServer >> 24, (nat.dnsServer >> 16) & 255, (nat.dnsServer >> 8) & 255, nat.dnsServer & 255);
 
@@ -2421,7 +2727,7 @@ bool PcNe2000::RtlReceive(const std::vector<uint8_t>& frame)
         }
     }
 
-    m.cpu.JitWritten(rtlRbStart + write, (uint32_t)packet.size());
+    m.CodeWritten(rtlRbStart + write, (uint32_t)packet.size());
 
     rtlCbr = (uint16_t)((write + need) % ring);
     rtlIsr |= 0x0001;       // ROK
@@ -2430,4 +2736,119 @@ bool PcNe2000::RtlReceive(const std::vector<uint8_t>& frame)
 
     RtlIrq();
     return true;
+}
+
+
+// Проверка реальных локальных сокетов с имитацией ответов гостевой сетевой карты.
+bool PcNetworkSettingsTest()
+{
+    int failed=0;
+    auto check=[&](bool ok,const char* label) {std::printf("%s %s\n",ok?"PASS":"FAIL",label);if(!ok)failed++;};
+    uint32_t ip=0; std::string error; std::vector<PcPortForward> rules;
+    check(PcParseIpv4("8.8.8.8",ip)&&ip==0x08080808,"DNS IPv4 parser");
+    check(!PcParseIpv4("1.2.3.999",ip)&&!PcParseIpv4("1.2.3.4junk",ip),"reject invalid DNS");
+    check(PcParsePortForwards("tcp:8080:80;udp:5353:53",rules,error)&&rules.size()==2,"parse TCP and UDP rules");
+    check(!PcParsePortForwards("tcp:8080:80;tcp:8080:81",rules,error)&&!PcParsePortForwards("udp:0:53",rules,error),"reject duplicate or zero ports");
+    PcNat nat;
+    nat.Configure("user","1.1.1.1","","127.0.0.1","");
+    check(nat.Error().empty()&&nat.dnsServer==0x01010101,"configured DNS reaches NAT");
+    check(HostAddress(NetDns,53,nat.dnsServer)==0x01010101 &&
+        HostAddress(0xC0000201,53,nat.dnsServer)==0xC0000201 &&
+        HostAddress(NetGateway,80,nat.dnsServer)==0x7F000001,"TCP and UDP virtual DNS, explicit destination and gateway");
+#ifdef __ANDROID__
+    check(!nat.androidSockets->submit,"explicit DNS bypasses automatic system lookup");
+    // Контролируемый ответ без внешней сети. Проверяем обработку ID, порта,
+    // отмену запроса при смене режима и закрытие обоих дескрипторов.
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_DGRAM, 0, pair) == 0)
+    {
+        auto& resolver = *nat.androidSockets;
+        resolver.result = [](int fd, int*, uint8_t* dst, size_t n) -> int
+        {
+            int got = (int)recv(fd, dst, n, MSG_DONTWAIT);
+            close(fd);
+            return got;
+        };
+        resolver.cancel = [](int fd) { close(fd); };
+        std::vector<uint8_t> query = {0xAB,0xCD,1,0,0,1,0,0,0,0,0,0,0,0,1,0,1};
+        resolver.queries.push_back({pair[0],NetGuest,51423,NowMs(),query});
+        resolver.queries.push_back({pair[1],NetGuest,51424,NowMs(),query});
+        query[0]=0; query[1]=1; query[2]=0x81; query[3]=0x83;
+        send(pair[1],query.data(),query.size(),MSG_NOSIGNAL);
+        nat.Poll();
+        const auto& frames=nat.incoming;
+        check(frames.size()==1 && frames[0].size()==42+query.size() && Be32(frames[0].data()+26)==NetDns &&
+            Be16(frames[0].data()+36)==51423 && Be16(frames[0].data()+42)==0xABCD &&
+            frames[0][45]==0x83 && resolver.queries.size()==1,"Android DNS reply keeps guest ID, source, port and NXDOMAIN");
+        nat.Configure("none","","","127.0.0.1","");
+        check(nat.incoming.empty() && !nat.androidSockets &&
+            fcntl(pair[0],F_GETFD)==-1 && fcntl(pair[1],F_GETFD)==-1,"Android DNS closes completed and cancelled requests");
+    }
+    else check(false,"Android DNS local test sockets");
+#endif
+    nat.Configure("user","not-an-ip","","127.0.0.1","");
+    check(!nat.Error().empty()&&!nat.enabled,"invalid settings disable backend with error");
+    nat.Configure("tap","","","127.0.0.1","bad-id");
+    check(!nat.Error().empty()&&!nat.enabled,"invalid TAP rejected without fallback to NAT");
+    auto socketFor=[](bool udp,uint16_t& port)
+    {
+        SOCKET sock=socket(AF_INET,udp?SOCK_DGRAM:SOCK_STREAM,udp?IPPROTO_UDP:IPPROTO_TCP);
+        sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(0x7F000001);
+        if(sock==INVALID_SOCKET||bind(sock,(sockaddr*)&address,sizeof(address))!=0)return INVALID_SOCKET;
+        socklen_t length=sizeof(address);getsockname(sock,(sockaddr*)&address,&length);port=ntohs(address.sin_port);return sock;
+    };
+    auto frame=[&](bool tcp,uint16_t source,uint16_t target,uint32_t seq,uint32_t ack,uint8_t flags,const std::string& text)
+    {
+        size_t header=tcp?20:8;
+        std::vector<uint8_t> result(14+20+header+text.size(),0);
+        std::memcpy(result.data(),GatewayMac,6);std::memcpy(result.data()+6,nat.guestMac,6);Put16(result.data()+12,0x0800);
+        auto p=result.data()+14;p[0]=0x45;p[8]=64;p[9]=tcp?6:17;Put16(p+2,(uint16_t)(20+header+text.size()));Put32(p+12,NetGuest);Put32(p+16,NetGateway);Put16(p+10,Fold(SumWords(p,20)));
+        auto t=p+20;Put16(t,source);Put16(t+2,target);
+        if(tcp) {Put32(t+4,seq);Put32(t+8,ack);t[12]=0x50;t[13]=flags;Put16(t+14,32768);}
+        else Put16(t+4,(uint16_t)(8+text.size()));
+        std::memcpy(t+header,text.data(),text.size());Put16(t+(tcp?16:6),L4Checksum(NetGuest,NetGateway,tcp?6:17,t,header+text.size()));return result;
+    };
+    auto pump=[&]() {for(int i=0;i<5;i++){nat.Poll();Sleep(2);}};
+    uint16_t udpPort=0;SOCKET client=socketFor(true,udpPort);
+    uint16_t listenPort=0;SOCKET reserve=socketFor(true,listenPort);closesocket(reserve);
+    nat.Configure("user","","udp:"+std::to_string(listenPort)+":7000","127.0.0.1","");
+    check(nat.Error().empty(),"bind UDP forwarding port");
+    sockaddr_in server{};server.sin_family=AF_INET;server.sin_addr.s_addr=htonl(0x7F000001);server.sin_port=htons(listenPort);
+    sendto(client,"hello",5,0,(sockaddr*)&server,sizeof(server));pump();
+    bool udpArrived=!nat.incoming.empty()&&nat.incoming.front().size()>=47&&Be16(nat.incoming.front().data()+36)==7000;
+    check(udpArrived,"UDP forwarded into guest");
+    if(udpArrived)
+    {
+        auto packet=std::move(nat.incoming.front());nat.incoming.clear();
+        auto response=frame(false,7000,Be16(packet.data()+34),0,0,0,"world");nat.Send(response.data(),response.size());
+        u_long nb=1;ioctlsocket(client,FIONBIO,&nb);char bytes[32];int count=-1;
+        for(int i=0;i<30&&count<0;i++){count=recv(client,bytes,sizeof(bytes),0);Sleep(2);}
+        check(count==5&&std::string(bytes,bytes+5)=="world","UDP reply reaches original host client");
+    }
+    closesocket(client);nat.incoming.clear();
+    reserve=socketFor(false,listenPort);closesocket(reserve);
+    nat.Configure("user","","tcp:"+std::to_string(listenPort)+":8000","127.0.0.1","");
+    check(nat.Error().empty(),"bind TCP forwarding port");
+    client=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);server.sin_port=htons(listenPort);
+    connect(client,(sockaddr*)&server,sizeof(server));pump();
+    bool syn=!nat.incoming.empty()&&nat.incoming.front().size()>=54&&(nat.incoming.front()[47]&2);
+    check(syn,"incoming TCP produces SYN to guest");
+    if(syn)
+    {
+        auto packet=std::move(nat.incoming.front());nat.incoming.clear();
+        uint16_t proxy=Be16(packet.data()+34);uint32_t sequence=Be32(packet.data()+38);
+        auto reply=frame(true,8000,proxy,1000,sequence+1,0x12,"");nat.Send(reply.data(),reply.size());nat.incoming.clear();
+        send(client,"request",7,0);pump();
+        check(!nat.incoming.empty()&&nat.incoming.front().size()>=61,"TCP data delivered to guest after SYN-ACK");
+        reply=frame(true,8000,proxy,1001,sequence+8,0x18,"answer");nat.Send(reply.data(),reply.size());
+        u_long nb=1;ioctlsocket(client,FIONBIO,&nb);char bytes[32];int count=-1;
+        for(int i=0;i<30&&count<0;i++){count=recv(client,bytes,sizeof(bytes),0);Sleep(2);}
+        check(count==6&&std::string(bytes,bytes+6)=="answer","TCP guest reply reaches host client");
+    }
+    closesocket(client);
+    nat.Configure("none","","","127.0.0.1","");auto ignored=frame(false,1,2,0,0,0,"x");nat.Send(ignored.data(),ignored.size());
+    check(nat.incoming.empty()&&!nat.enabled&&nat.listeners.empty()&&nat.tcp.empty()&&nat.udp.empty(),
+        "None closes forwarding and active connections and drops frames");
+    std::printf("Network settings tests: %d failed\n",failed);
+    return failed==0;
 }

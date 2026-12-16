@@ -1,6 +1,7 @@
 ﻿#include "PcDevices.h"
 #include "PcMachine.h"
 #include "PcDisk.h"
+#include "PcScsiCd.h"
 
 #include <cstring>
 #include <vector>
@@ -47,23 +48,6 @@ namespace
     }
 
 
-    // адрес для TOC: LBA или MSF (минуты, секунды, кадры; +150 кадров паузы)
-    void TocAddress(uint8_t* p, uint32_t lba, bool msf)
-    {
-        if (!msf)
-        {
-            Be32(p, lba);
-            return;
-        }
-
-        uint32_t frames = lba + 150;
-
-        p[0] = 0;
-        p[1] = (uint8_t)(frames / (75 * 60));
-        p[2] = (uint8_t)((frames / 75) % 60);
-        p[3] = (uint8_t)(frames % 75);
-    }
-
     // коды смысла (sense) SCSI
     const uint8_t SenseNotReady = 0x02;
     const uint8_t SenseIllegal = 0x05;
@@ -79,7 +63,7 @@ void PcAta::Reset()
     bufPos = bufLen = 0;
     remaining = 0;
     controlReg = 0;
-    feature = 0;
+    feature = hobFeature = 0;
     head = 0;
     streaming = false;
     bmCommand = 0;
@@ -99,9 +83,8 @@ void PcAta::Reset()
         u.ascq = 0;
     }
 
-    Signature();
-
-    status = Present() ? (IsCd() ? 0x00 : 0x50) : 0x00;
+    ResetTaskFile(0);
+    ResetTaskFile(1);
 }
 
 
@@ -109,6 +92,7 @@ void PcAta::Attach(int index, PcDisk* disk)
 {
     unit[index].disk = disk;
     unit[index].cd = nullptr;
+    ResetTaskFile(index);
 }
 
 
@@ -116,6 +100,50 @@ void PcAta::AttachCd(int index, PcCdrom* cd)
 {
     unit[index].cd = cd;
     unit[index].disk = nullptr;
+    ResetTaskFile(index);
+}
+
+
+void PcAta::ResetTaskFile(int index)
+{
+    if (index == ((head >> 4) & 1))
+    {
+        Signature();
+        hobCount = hobSector = hobCylLow = hobCylHigh = 0;
+        status = Current().disk ? 0x50 : 0;
+        return;
+    }
+
+    other = {};
+    other.status = unit[index].disk ? 0x50 : 0;
+    if (unit[index].cd)
+    {
+        other.cylLow = 0x14;
+        other.cylHigh = 0xEB;
+    }
+}
+
+
+void PcAta::Select(uint8_t value)
+{
+    // Во время передачи DRQ/BSY данные принадлежат устройству, принявшему команду.
+    // Смена адресата до конца PIO или старта DMA повредила бы чужой диск.
+    if (state != State::Idle || dmaPending) return;
+
+    if ((head ^ value) & 0x10)
+    {
+        std::swap(status, other.status);
+        std::swap(error, other.error);
+        std::swap(count, other.count);
+        std::swap(sector, other.sector);
+        std::swap(cylLow, other.cylLow);
+        std::swap(cylHigh, other.cylHigh);
+        std::swap(hobCount, other.hobCount);
+        std::swap(hobSector, other.hobSector);
+        std::swap(hobCylLow, other.hobCylLow);
+        std::swap(hobCylHigh, other.hobCylHigh);
+    }
+    head = value;
 }
 
 
@@ -261,7 +289,10 @@ void PcAta::Identify()
     id[4] = 512 * 63;
     id[5] = 512;
     id[6] = 63;
-    AtaString(id, 10, 10, "DIMOBOX0000000000001");
+    // Системный диск и виртуальный диск общей папки не должны иметь один серийный номер.
+    char serial[] = "DIMOBOX0000000000001";
+    serial[19] += (base == 0x170 ? 2 : 0) + ((head >> 4) & 1);
+    AtaString(id, 10, 10, serial);
     id[20] = 3;
     id[21] = 512;
     id[22] = 4;
@@ -781,8 +812,10 @@ void PcAta::ExecutePacket()
         rec.cdb4 = cdb[4];
     }
 
-    // после смены диска первая команда (кроме INQUIRY и REQUEST SENSE) получает UNIT ATTENTION
-    if (media && cd->changed && op != 0x12 && op != 0x03)
+    // после смены диска первая команда получает UNIT ATTENTION. Кроме INQUIRY, REQUEST SENSE и, по MMC, опроса
+    // событий (GET EVENT STATUS NOTIFICATION) и GET CONFIGURATION: на ошибку опроса Windows (cdrom.sys) перестаёт
+    // следить за носителем — диск, вставленный на ходу (дополнения на телефоне), не появлялся
+    if (media && cd->changed && op != 0x12 && op != 0x03 && op != 0x4A && op != 0x46)
     {
         cd->changed = false;
 
@@ -838,49 +871,8 @@ void PcAta::ExecutePacket()
     case 0x1A:      // MODE SENSE (6)
     case 0x5A:      // MODE SENSE (10)
     {
-        bool ten = op == 0x5A;
-        uint8_t page = cdb[2] & 0x3F;
-        uint32_t allocation = ten ? (((uint32_t)cdb[7] << 8) | cdb[8]) : cdb[4];
-        uint32_t headerSize = ten ? 8 : 4;
-        uint32_t n = headerSize;
-
-        if (page == 0x01 || page == 0x3F)
-        {
-            uint8_t* p = response + n;
-
-            p[0] = 0x01;
-            p[1] = 0x0A;
-            n += 12;
-        }
-
-        if (page == 0x2A || page == 0x3F)
-        {
-            uint8_t* p = response + n;
-
-            p[0] = 0x2A;
-            p[1] = 0x12;
-            p[2] = 0x00;        // чтение CD-ROM
-            p[4] = 0x71;        // мультисессия, аудио
-            p[6] = 0x29;        // лоток, извлечение, блокировка
-            Be16(p + 8, 706);   // 4x
-            Be16(p + 10, 256);
-            Be16(p + 12, 512);
-            Be16(p + 14, 706);
-            n += 20;
-        }
-
-        if (ten)
-        {
-            Be16(response, n - 2);
-            response[2] = 0x70;
-        }
-        else
-        {
-            response[0] = (uint8_t)(n - 1);
-            response[1] = 0x70;
-        }
-
-        SendData(response, n, allocation);
+        uint32_t n = PcScsiCd::ModeSense(cdb, response);
+        SendData(response, n, PcScsiCd::Allocation(cdb));
         return;
     }
 
@@ -954,33 +946,6 @@ void PcAta::ExecutePacket()
 
         uint32_t start = ((uint32_t)cdb[2] << 24) | ((uint32_t)cdb[3] << 16) | ((uint32_t)cdb[4] << 8) | cdb[5];
         uint32_t blocks;
-
-        if (op == 0x28)
-        {
-            blocks = ((uint32_t)cdb[7] << 8) | cdb[8];
-        }
-        else if (op == 0xA8)
-        {
-            blocks = ((uint32_t)cdb[6] << 24) | ((uint32_t)cdb[7] << 16) | ((uint32_t)cdb[8] << 8) | cdb[9];
-        }
-        else
-        {
-            blocks = ((uint32_t)cdb[6] << 16) | ((uint32_t)cdb[7] << 8) | cdb[8];
-
-            // READ CD без пользовательских данных — нечего отдавать
-            if (!(cdb[9] & 0x10))
-            {
-                PacketDone();
-                return;
-            }
-        }
-
-        // DEBUG: логируем ATAPI READ
-        if (pcTrace)
-        {
-            std::fprintf(pcTrace, "ATAPI READ: op=%02X lba=%u blocks=%u media_sectors=%llu\n",
-                op, start, blocks, cd ? (unsigned long long)cd->sectors : 0);
-        }
 
         if (op == 0x28)
         {
@@ -1079,48 +1044,9 @@ void PcAta::ExecutePacket()
             return;
         }
 
-        bool msf = (cdb[1] & 0x02) != 0;
-        int format = cdb[2] & 0x0F;
-
-        if (format == 0)
-        {
-            format = cdb[9] >> 6;
-        }
-
-        uint32_t allocation = ((uint32_t)cdb[7] << 8) | cdb[8];
-        uint32_t n;
-
-        if (format == 1)
-        {
-            // сведения о сессии
-            response[2] = 1;
-            response[3] = 1;
-            response[5] = 0x14;
-            response[6] = 1;
-            TocAddress(response + 8, 0, msf);
-            n = 12;
-        }
-        else
-        {
-            response[2] = 1;
-            response[3] = 1;
-
-            // дорожка 1 (данные)
-            response[5] = 0x14;
-            response[6] = 1;
-            TocAddress(response + 8, 0, msf);
-
-            // окончание диска
-            response[13] = 0x14;
-            response[14] = 0xAA;
-            TocAddress(response + 16, (uint32_t)cd->sectors, msf);
-
-            n = 20;
-        }
-
-        Be16(response, n - 2);
-
-        SendData(response, n, allocation);
+        uint32_t n = PcScsiCd::ReadToc(cdb, (uint32_t)cd->sectors, response);
+        if (!n) PacketError(SenseIllegal, 0x24);
+        else SendData(response, n, PcScsiCd::Allocation(cdb));
         return;
     }
 
@@ -1405,14 +1331,14 @@ uint16_t PcAta::ReadData16()
         }
         else
         {
-            remaining = 0;
-            lba += done;
-
-            if (lba > 0 && !IsCd())
+            // IDENTIFY также передаёт 512 байт, но не сдвигает LBA.
+            if (remaining && !IsCd())
             {
+                lba += done;
                 SetAddress(lba - 1);
             }
 
+            remaining = 0;
             state = State::Idle;
             status = 0x50;
         }
@@ -1549,9 +1475,11 @@ void PcAta::Write(uint16_t port, uint32_t value, int bytes)
         {
             state = State::Idle;
             streaming = false;
+            dmaPending = packetDma = false;
+            feature = hobFeature = 0;
             head = 0;
-            Signature();
-            status = IsCd() ? 0x00 : 0x50;
+            ResetTaskFile(0);
+            ResetTaskFile(1);
         }
 
         return;
@@ -1569,11 +1497,20 @@ void PcAta::Write(uint16_t port, uint32_t value, int bytes)
         break;
 
     case 1: hobFeature = feature; feature = (uint8_t)value; break;
-    case 2: hobCount = count; count = (uint8_t)value; break;
-    case 3: hobSector = sector; sector = (uint8_t)value; break;
-    case 4: hobCylLow = cylLow; cylLow = (uint8_t)value; break;
-    case 5: hobCylHigh = cylHigh; cylHigh = (uint8_t)value; break;
-    case 6: head = (uint8_t)value; break;
+    // Драйверы могут записать адрес до выбора устройства. Параметры принимают оба.
+    case 2:
+        hobCount = count; other.hobCount = other.count;
+        count = other.count = (uint8_t)value; break;
+    case 3:
+        hobSector = sector; other.hobSector = other.sector;
+        sector = other.sector = (uint8_t)value; break;
+    case 4:
+        hobCylLow = cylLow; other.hobCylLow = other.cylLow;
+        cylLow = other.cylLow = (uint8_t)value; break;
+    case 5:
+        hobCylHigh = cylHigh; other.hobCylHigh = other.cylHigh;
+        cylHigh = other.cylHigh = (uint8_t)value; break;
+    case 6: Select((uint8_t)value); break;
     default: Command((uint8_t)value); break;
     }
 }
@@ -1699,7 +1636,7 @@ bool PcAta::DmaTransfer(uint8_t* data, uint32_t length, bool toMemory, uint32_t&
         if (toMemory)
         {
             std::memcpy(m.ram + entryAddress, data, n);
-            m.cpu.JitWritten(entryAddress, n);
+            m.CodeWritten(entryAddress, n);
         }
         else
         {

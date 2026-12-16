@@ -18,7 +18,7 @@ class PcState;
 // Устройство дополняет обычный VGA (текстовые режимы, VESA BIOS): пока гость не включил SVGA (ENABLE),
 // работает VGA. BAR0 — порты индекс/значение, BAR1 — кадр (общая видеопамять), BAR2 — FIFO (сразу за кадром
 // в том же буфере m.vram: отображается гостю одним куском и в VT-x)
-class PcVmsvga
+class PcVmsvga : public PcSvga3dHost
 {
 
 public:
@@ -120,6 +120,12 @@ public:
     // байты по адресу GMR (id, смещение); false — вне области. id FFFFFFFEh — видеопамять кадра
     bool GmrRead(uint32_t id, uint32_t offset, void* out, uint32_t length);
     bool GmrWrite(uint32_t id, uint32_t offset, const void* in, uint32_t length);
+
+    // PcSvga3dHost: память гостя через GMR, кадр — Screen Object или видеопамять
+    bool Svga3dRead(uint32_t gmr, uint32_t offset, void* out, uint32_t length) override { return GmrRead(gmr, offset, out, length); }
+    bool Svga3dWrite(uint32_t gmr, uint32_t offset, const void* in, uint32_t length) override { return GmrWrite(gmr, offset, in, length); }
+    bool Svga3dScreen(Screen& out) override;
+    std::recursive_mutex& Svga3dScreenLock() override { return screenLock; }
 
     // Screen Object: экран 0 — свой буфер XRGB; показывается вместо кадра в видеопамяти
     bool Displaying() const { return screenOn && screenW > 0 && screenH > 0; }

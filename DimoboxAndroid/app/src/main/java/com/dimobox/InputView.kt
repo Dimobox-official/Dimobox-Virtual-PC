@@ -30,6 +30,13 @@ class InputView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
     var volumeMouse = false
     var gamepad = true
 
+    // сенсорный экран в госте (USB HID): касания идут пальцами по кадру гостя; frame — вид с кадром
+    var direct = false
+    var frame: View? = null
+    private var directGesture = false
+    private val frameAt = IntArray(2)
+    private val selfAt = IntArray(2)
+
     // модификаторы, зажатые на панели клавиш (отпускаются после следующей клавиши)
     var stickyRelease: (() -> Unit)? = null
 
@@ -48,6 +55,9 @@ class InputView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
     private var buttons = 0
     private var lastHoverX = Float.NaN
     private var lastHoverY = Float.NaN
+    private var lastRotation = -1
+    private val rotationMode = Global.mouseRotation(ctx)
+    private val capture = Global.captureMouse(ctx)
 
     private val longPress = Runnable {
         if (!moved && !multi) {
@@ -63,8 +73,54 @@ class InputView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
         isFocusableInTouchMode = true
     }
 
+    private fun clearDeltas() {
+        lastHoverX = Float.NaN; lastHoverY = Float.NaN
+        restX = 0f; restY = 0f; wheelRest = 0f
+    }
+
+    fun resetMouse() {
+        handler.removeCallbacks(longPress)
+        clearDeltas()
+        buttons = 0; dragging = false; moved = true
+        NativeBridge.mouse(0, 0, 0, 0)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        resetMouse()
+    }
+
+    override fun onPointerCaptureChange(hasCapture: Boolean) {
+        super.onPointerCaptureChange(hasCapture)
+        // ЛКМ уже передана гостю. При получении захвата не обрываем перетаскивание.
+        if (hasCapture) clearDeltas() else resetMouse()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        resetMouse()
+    }
+
+    // При 180° размер View может не измениться. Сбрасываем старые координаты и в этом случае.
+    private fun updateRotation() {
+        val rotation = display?.rotation ?: 0
+        if (lastRotation != rotation) {
+            clearDeltas()
+            lastRotation = rotation
+        }
+    }
+
+    private fun physicalMove(dx: Float, dy: Float, b: Int) {
+        val delta = MouseTransform.rotate(dx, dy, MouseTransform.turns(rotationMode, lastRotation))
+        restX += delta.first * speed * scale
+        restY += delta.second * speed * scale
+        val ix = restX.toInt(); val iy = restY.toInt()
+        restX -= ix; restY -= iy
+        NativeBridge.mouse(ix, iy, 0, b)
+    }
+
     private fun vibrate() {
-        val v = context.getSystemService(Vibrator::class.java) ?: return
+        val v = (context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator) ?: return
         if (Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createOneShot(18, 120))
     }
 
@@ -88,8 +144,37 @@ class InputView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
         NativeBridge.mouse(0, 0, 0, 0)
     }
 
+    // пальцы — прямо в сенсорный экран гостя (координаты по кадру, 0..32767)
+    private fun directTouch(e: MotionEvent) {
+        val f = frame ?: return
+        if (f.width <= 0 || f.height <= 0) return
+        f.getLocationOnScreen(frameAt)
+        getLocationOnScreen(selfAt)
+        val ox = (selfAt[0] - frameAt[0]).toFloat()
+        val oy = (selfAt[1] - frameAt[1]).toFloat()
+        fun send(i: Int, down: Boolean) {
+            val x = ((e.getX(i) + ox) / f.width * 32767f).toInt().coerceIn(0, 32767)
+            val y = ((e.getY(i) + oy) / f.height * 32767f).toInt().coerceIn(0, 32767)
+            NativeBridge.touch(e.getPointerId(i), x, y, down)
+        }
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> send(e.actionIndex, true)
+            MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) send(i, true)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> send(e.actionIndex, false)
+            MotionEvent.ACTION_CANCEL -> for (i in 0 until e.pointerCount) send(i, false)
+        }
+    }
+
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (e.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE) return onMouse(e)
+
+        // сенсорный экран включён и гость его опрашивает — касания как на планшете; иначе обычный тачпад
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) directGesture = direct && NativeBridge.touchState() != 0
+        if (directGesture) {
+            directTouch(e)
+            if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) directGesture = false
+            return true
+        }
 
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -127,8 +212,8 @@ class InputView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
                 val quick = e.eventTime - downTime < 260
                 when {
                     dragging -> { buttons = 0; NativeBridge.mouse(0, 0, 0, 0) }
-                    multi && !moved -> click(2)
-                    !moved && quick && tapClick -> click(1)
+                    e.actionMasked == MotionEvent.ACTION_UP && multi && !moved -> click(2)
+                    e.actionMasked == MotionEvent.ACTION_UP && !moved && quick && tapClick -> click(1)
                 }
                 dragging = false
             }
@@ -145,14 +230,15 @@ class InputView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
 
     // физическая мышь без захвата: движение по разнице координат
     private fun onMouse(e: MotionEvent): Boolean {
-        if (Build.VERSION.SDK_INT >= 26 && e.actionMasked == MotionEvent.ACTION_DOWN && !hasPointerCapture()) {
+        if (e.actionMasked == MotionEvent.ACTION_CANCEL) { resetMouse(); return true }
+        updateRotation()
+        if (Build.VERSION.SDK_INT >= 26 && capture && e.actionMasked == MotionEvent.ACTION_DOWN && !hasPointerCapture()) {
+            requestFocus()
             requestPointerCapture()
         }
         val b = mouseButtons(e)
         if (!lastHoverX.isNaN()) {
-            val dx = ((e.x - lastHoverX) * scale).toInt()
-            val dy = ((e.y - lastHoverY) * scale).toInt()
-            NativeBridge.mouse(dx, dy, 0, b)
+            physicalMove(e.x - lastHoverX, e.y - lastHoverY, b)
         } else {
             NativeBridge.mouse(0, 0, 0, b)
         }
@@ -160,13 +246,16 @@ class InputView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
         return true
     }
 
+    private fun scroll(e: MotionEvent) {
+        val amount = e.getAxisValue(MotionEvent.AXIS_VSCROLL)
+        if (amount != 0f) NativeBridge.mouse(0, 0, if (amount > 0) 1 else -1, mouseButtons(e))
+    }
+
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
         if (e.isFromSource(InputDevice.SOURCE_MOUSE)) {
             when (e.actionMasked) {
-                MotionEvent.ACTION_SCROLL -> {
-                    NativeBridge.mouse(0, 0, if (e.getAxisValue(MotionEvent.AXIS_VSCROLL) > 0) 1 else -1, mouseButtons(e))
-                    return true
-                }
+                MotionEvent.ACTION_SCROLL -> { scroll(e); return true }
+                MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_EXIT -> clearDeltas()
                 MotionEvent.ACTION_HOVER_MOVE, MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> return onMouse(e)
             }
         }
@@ -175,17 +264,26 @@ class InputView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
 
     // захваченная мышь: относительные смещения
     override fun onCapturedPointerEvent(e: MotionEvent): Boolean {
+        updateRotation()
         val b = mouseButtons(e)
         when (e.actionMasked) {
-            MotionEvent.ACTION_SCROLL ->
-                NativeBridge.mouse(0, 0, if (e.getAxisValue(MotionEvent.AXIS_VSCROLL) > 0) 1 else -1, b)
-            else -> {
+            MotionEvent.ACTION_CANCEL -> resetMouse()
+            MotionEvent.ACTION_SCROLL -> scroll(e)
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE -> {
                 var dx = 0f
                 var dy = 0f
-                for (h in 0 until e.historySize) { dx += e.getHistoricalX(h); dy += e.getHistoricalY(h) }
-                dx += e.x; dy += e.y
-                NativeBridge.mouse(dx.toInt(), dy.toInt(), 0, b)
+                // У захваченного тачпада X/Y абсолютные, относительные оси отдельные.
+                val pad = e.isFromSource(InputDevice.SOURCE_TOUCHPAD)
+                val ax = if (pad) MotionEvent.AXIS_RELATIVE_X else MotionEvent.AXIS_X
+                val ay = if (pad) MotionEvent.AXIS_RELATIVE_Y else MotionEvent.AXIS_Y
+                for (h in 0 until e.historySize) {
+                    dx += e.getHistoricalAxisValue(ax, h)
+                    dy += e.getHistoricalAxisValue(ay, h)
+                }
+                dx += e.getAxisValue(ax); dy += e.getAxisValue(ay)
+                physicalMove(dx, dy, b)
             }
+            else -> NativeBridge.mouse(0, 0, 0, b)
         }
         return true
     }
@@ -211,8 +309,10 @@ class InputView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
         stickyRelease?.invoke()
     }
 
+    var russianLayout = false
+
     fun typeText(text: CharSequence) {
-        for (c in text) KeyMap.fromChar(c)?.let { tapKey(it.first, it.second) }
+        for (c in text) KeyMap.fromChar(c, russianLayout)?.let { tapKey(it.first, it.second) }
     }
 
     // геймпад -> клавиши ПК; плечевые кнопки — кнопки мыши
@@ -255,9 +355,21 @@ class InputView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
         return true
     }
 
-    override fun onCheckIsTextEditor() = true
+    // подключена физическая клавиатура: экранная (Gboard) не подключается к полю — иначе она перехватывает клавиши,
+    // показывает шарик языка RU/EN, а системные панели сдвигают экран
+    fun hardKeyboard(): Boolean {
+        val c = resources.configuration
+        return c.keyboard != android.content.res.Configuration.KEYBOARD_NOKEYS &&
+            c.hardKeyboardHidden == android.content.res.Configuration.HARDKEYBOARDHIDDEN_NO
+    }
 
-    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
+    override fun onCheckIsTextEditor() = !hardKeyboard()
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        if (hardKeyboard()) {
+            outAttrs.inputType = InputType.TYPE_NULL
+            return null
+        }
         outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_ACTION_NONE

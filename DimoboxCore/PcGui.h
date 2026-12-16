@@ -3,8 +3,11 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <map>
 
 #include "PcVolume.h"
+#include "PcDesktopApp.h"
+#include "PcAppCatalog.h"
 
 
 #include <ctime>
@@ -338,14 +341,20 @@ private:
 
 public:
 
-    enum class App { Notepad = 0, Mines, Console, Music, Calc, System, Browser, Paint, Clock, Snake, Photos, Player, Video, Settings };
+    enum class App { Notepad = 0, Mines, Console, Music, Calc, System, Browser, Paint, Clock, Snake, Photos, Player, Video, Settings, External, Store = 18 };
 
-    static const int AppCount = 14;
+    static const int AppCount = 19;
+
+    // значки (PcGuiIcons.cpp): сглаженные рисунки; Letter — плитка с первой буквой названия
+    enum class IconKind { Letter = 0, Folder, Disc, Notepad, Mines, Console, Music, Calc, System, Browser, Paint, Clock, Snake,
+        Photos, Player, Video, Settings, Store, Writer, Sheets, Slides, Cube, Game, Blocks, Numbers, Stopwatch, TicTac, Code, Help, Tasks };
+    // встроенный значок по слову («writer», «doom», «store» ...); false — не найден
+    static bool IconByName(const std::string& word, int& kind, uint32_t& color);
 
     // ждёт ли программа ввода текста (адрес и поля браузера, Блокнот, Консоль) — на телефоне открыть клавиатуру
     bool WantsText() const
     {
-        return (focus == (int)App::Browser && (browserEditing || webFieldFocus >= 0)) || focus == (int)App::Notepad || focus == (int)App::Console;
+        return (focus == (int)App::Browser && (browserEditing || webFieldFocus >= 0)) || focus == (int)App::Notepad || focus == (int)App::Console || (focus >= (int)App::External && focus < (int)App::External + 4 && externalApps[focus - (int)App::External] && externalApps[focus - (int)App::External]->wantsText);
     }
 
     // для тестов: браузер
@@ -367,6 +376,7 @@ public:
     static const int TaskbarHeight = 30;
 
     void OpenApp(App app);
+    bool LaunchApplication(char drive, const std::string& path) { return OpenExternal(drive, path); }
 
     // свернуть на панель задач (окно остаётся открытым) и развернуть / восстановить
     void MinimizeApp(int index);
@@ -422,7 +432,60 @@ private:
         int rx = 0, ry = 0, rw = 0, rh = 0;
     };
 
+    struct StoreJob;
+    std::shared_ptr<StoreJob> storeJob;
+    std::vector<PcAppEntry> storeEntries;
+    int storeSelected = 0, storeTop = 0;
+    std::vector<int> storeVisibleRows;
+    std::string storeMessage;
+    void DrawStore(int x, int y, int w, int h);
+    void StoreCommand(int command);
+    void StoreTick();
+    void StoreWheel(int steps);
+    int storePageRows = 1;
+    void StopStore();
+    // установленные приложения: .dapp в корне дисков и в APPS/*/ — на рабочем столе и в меню «Пуск»
+    struct InstalledApp
+    {
+        char drive;
+        std::string path, title, folder, id, version;
+        int64_t installedAt = 0;
+    };
+    std::vector<InstalledApp> installedApps;
+    size_t startAppOffset = 0;
+    size_t startAppCount = 0;
+    uint64_t installedScanMs = 0;
+    void ScanInstalled(bool force = false);
+    bool StoreUninstall(const std::string& id);
+    std::string StoreInstalledVersion(const std::string& id, char* drive = nullptr, std::string* entry = nullptr);
+    char storeImportDrive = 0;
+    std::string storeImportFolder;
+    bool storeAutoLoaded = false;
+    int storeTab = 0;               // 0 — каталог, 1 — установленные
+
+    // значки
+    struct DappIcon
+    {
+        int kind = 0;
+        uint32_t color = 0;
+        std::string title, letter;
+        std::vector<uint32_t> bmp;
+        int bw = 0, bh = 0;
+    };
+    std::map<std::string, DappIcon> dappIcons;
+    void Blit(const uint32_t* argb, int w, int h, int x, int y, int size);
+    void DrawIcon(int kind, int x, int y, int size, uint32_t color = 0, const std::string& letter = std::string());
+    static int AppIconKind(int app);
+    const DappIcon& DappInfo(char drive, const std::string& path);
+    void DrawDappIcon(char drive, const std::string& path, int x, int y, int size);
     Window windows[AppCount];
+
+    std::unique_ptr<PcDesktopApp> externalApps[4];
+    char externalDrive[4] = {};
+    std::string externalPath[4];
+    uint64_t externalFrameMs = 0;
+    bool OpenExternal(char drive, const std::string& path);
+    void DrawExternal(int index, int x, int y, int w, int h);
 
     std::vector<int> zorder;        // снизу вверх
 
@@ -529,7 +592,7 @@ private:
 
     // значки рабочего стола: свои места (x, y; -1 — по сетке), размер 24/32/48, порядок (0 — обычный, 1 — по имени);
     // перетаскивание мышью; хранится рядом с обоями (файл .icons)
-    int iconPos[16][2];
+    int iconPos[96][2];     // 0..31 — встроенные, 70..89 — установленные приложения
     bool iconsLoaded = false;
     int iconSize = 32;
     int iconSort = 0;
@@ -560,6 +623,7 @@ private:
         int link = -1;
         int image = -1;         // картинка страницы (webImages)
         int field = -1;         // поле формы (webFields)
+        bool spaceBefore = false;
     };
 
     // формы страницы: поля ввода, кнопки отправки, скрытые значения
@@ -724,7 +788,7 @@ private:
     void DrawPhotos(int x, int y, int w, int h);
     void DrawPlayer(int x, int y, int w, int h);
     void DrawVideo(int x, int y, int w, int h);
-    void DrawImageFit(const std::vector<uint32_t>& px, int iw, int ih, int x, int y, int w, int h);
+    void DrawImageFit(const std::vector<uint32_t>& px, int iw, int ih, int x, int y, int w, int h, bool clip = false);
     void MediaCommand(int command);
     bool MediaKey(App app, uint16_t key);
     void MediaClick(App app, int x, int y);
@@ -744,6 +808,7 @@ private:
     // ---- параметры, контекстное меню, звук запуска (PcGuiApps3.cpp) ----
     uint32_t accentTop = 0x4A88E6, accentBottom = 0x2F6FD0;
     int accentIndex = 0;
+    int fontFamily = 0;
     int mouseSpeed = 100;
     int mouseRestX = 0, mouseRestY = 0;
     bool startupSound = true;

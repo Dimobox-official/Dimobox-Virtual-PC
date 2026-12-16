@@ -1,0 +1,292 @@
+{0} CPUs	{0} 个 CPU
++ Key	+ 按键
++ New set	+ 新方案
++ Stick	+ 摇杆
+3dfx Voodoo (3D for games)	3dfx Voodoo（游戏 3D）
+64-bit processor (x86-64)	64 位处理器 (x86-64)
+A folder of the phone appears in the VM as disk D:; changes are copied back while it runs	手机上的文件夹在虚拟机中显示为 D: 盘；运行时更改会被复制回来
+About	关于
+Allow	允许
+Any picture from the phone: shown on the VM card	手机中的任意图片：显示在虚拟机卡片上
+App folder (no permission needed)	应用文件夹（无需权限）
+Arrows	方向键
+Attach Guest Additions CD	挂载增强功能光盘
+Aurora	极光
+Auto	自动
+BIOS and firmware	BIOS 与固件
+Boot logo	启动徽标
+Boot order	启动顺序
+Built-in PC keyboard by default	默认使用内置 PC 键盘
+Button	按钮
+By date used	按使用日期
+By memory	按内存
+By name	按名称
+By size on disk	按磁盘占用
+By system	按系统
+CPU (compatibility)	CPU（兼容性）
+Cards	卡片
+Change keys…	更改按键…
+Choose another folder…	选择其他文件夹…
+Choose picture…	选择图片…
+Choose…	选择…
+Circle	圆形
+Cirrus Logic GD5446 (Windows 95/98/ME/2000/XP)	Cirrus Logic GD5446（Windows 95/98/ME/2000/XP）
+Clone	克隆
+Color	颜色
+Compact list	紧凑列表
+Controller and boot	控制器与启动
+Controls	控制
+Controls (this phone)	控制（本机）
+Controls and screen	控制与屏幕
+Could not create the disk in 	无法在此处创建磁盘：
+Create	创建
+Create hard disk: {0} GB	创建硬盘：{0} GB
+Custom	自定义
+Custom height	自定义高度
+Custom width	自定义宽度
+DDI (fast, grows as needed)	DDI（快速，按需增长）
+Delete	删除
+Delete current set	删除当前方案
+Delete set 	删除方案
+Dimobox Core desktop resolution	Dimobox Core 桌面分辨率
+Disc inserted: run DimoboxTools.exe from the CD drive in Windows.\n\nShared folder: 	光盘已插入：在 Windows 中从光驱运行 DimoboxTools.exe。\n\n共享文件夹：
+Disk controller	磁盘控制器
+Disk image format	磁盘映像格式
+Disks	磁盘
+Disks and media	磁盘与介质
+Display	显示
+Done	完成
+Drag buttons to move them, tap to select	拖动按钮移动位置，轻点选择
+Enable I/O APIC	启用 I/O APIC
+Enable PAE/NX	启用 PAE/NX
+Execution cap (phone CPU load)	执行上限（手机 CPU 负载）
+Existing hard disk image (.img .vhd .ddi .vmdk .vdi .qcow2 .qed .hdd)	现有硬盘映像（.img .vhd .ddi .vmdk .vdi .qcow2 .qed .hdd）
+Export current set…	导出当前方案…
+Export to file…	导出到文件…
+Fewer device updates, emulation pinned to the fastest CPU cores. Timers stay correct.	减少设备刷新，模拟固定在最快的 CPU 核心上。计时器保持准确。
+Fill	填充
+Fill (crop edges)	填充（裁剪边缘）
+Finishing saving…	正在完成保存…
+Firmware	固件
+Fit	适应
+Fit, keep proportions	适应，保持比例
+Floppy A: (.img)	软盘 A:（.img）
+Folder (disk D:)	文件夹（D: 盘）
+Folder for virtual machines and hard disks	虚拟机和硬盘文件夹
+For 32-bit systems; 64-bit always has it	用于 32 位系统；64 位始终启用
+GB	GB
+Gamepad = arrows, Enter, Esc, Space	手柄 = 方向键、Enter、Esc、空格
+General	常规
+General settings	常规设置
+Grid	网格
+Guest Additions	增强功能
+Guest Additions + shared folder	增强功能 + 共享文件夹
+Guest Additions CD is not in this build	此版本不含增强功能光盘
+Hard disk created: 	已创建硬盘：
+Hard disk in the VM folder: 	虚拟机文件夹中的硬盘：
+Hide / show buttons	隐藏 / 显示按钮
+Icon (picture)…	图标（图片）…
+Images are read from phone storage directly	映像直接从手机存储读取
+Import from file…	从文件导入…
+Imported	已导入
+Imported: 	已导入：
+Integer	整数倍
+Integer scale (sharp pixels)	整数缩放（清晰像素）
+Internet through the phone (NAT)	通过手机上网 (NAT)
+Invisible (works, shown only in the editor)	隐形（可用，仅在编辑器中显示）
+JIT compiler	JIT 编译器
+Keys (several = combination)	按键（多个 = 组合键）
+Label	标签
+Landscape	横屏
+Left mouse	鼠标左键
+Like this phone (with DPI scale)	与本机相同（含 DPI 缩放）
+Limit (50%)	限制 (50%)
+Limit the emulator speed to save battery? It can be turned off in the menu.	限制模拟器速度以节省电量？可在菜单中关闭。
+Logo pause: {0} s	徽标停留：{0} 秒
+Low battery	电量低
+MB	MB
+Machines already created stay in the old folder.	已创建的虚拟机仍留在旧文件夹中。
+Memory (RAM)	内存 (RAM)
+Memory: 	内存：
+Middle mouse	鼠标中键
+Mint paper	薄荷纸
+Mouse speed: {0}%	鼠标速度：{0}%
+My set	我的方案
+Name	名称
+Needed by Windows 8/10/11	Windows 8/10/11 需要
+Network	网络
+Network (internet)	网络（互联网）
+Network adapter	网络适配器
+New VM	新建虚拟机
+New hard disk: keep current	新硬盘：保留当前
+New hard disk: none	新硬盘：无
+No	否
+No saved state yet	还没有保存的状态
+None	无
+Not a controls file	不是控制方案文件
+Not a controls file: 	不是控制方案文件：
+Not a picture	不是图片
+Off for DOS and Windows 98	DOS 和 Windows 98 请关闭
+Off: only the old 8259 interrupt controller	关：仅使用旧的 8259 中断控制器
+Off: the machine keeps working in the background (downloads, installation), but uses battery.	关：虚拟机在后台继续运行（下载、安装），但会耗电。
+On ARM64 the fast interpreter works (ARM64 JIT is the next step)	ARM64 上使用快速解释器（ARM64 JIT 为下一步）
+On-screen button sets	屏幕按钮方案
+On-screen buttons	屏幕按钮
+On-screen buttons for new machines	新虚拟机的屏幕按钮
+Opacity	不透明度
+OpenGL ES (sharp, no flicker)	OpenGL ES（清晰，无闪烁）
+Orientation	方向
+PC emulator: x86 / x86-64 processor, BIOS, VGA/VESA, IDE/AHCI, Sound Blaster 16, AC'97, Intel HD Audio, network with NAT.\n\nRuns DOS, Windows 95-11, Linux and its own Dimobox Core shell.\n\nEngine: {0}	PC 模拟器：x86 / x86-64 处理器、BIOS、VGA/VESA、IDE/AHCI、Sound Blaster 16、AC'97、Intel HD Audio、带 NAT 的网络。\n\n可运行 DOS、Windows 95–11、Linux 及自带的 Dimobox Core 外壳。\n\n引擎：{0}
+PC speaker	PC 扬声器
+Pause the machine and save its state (fast start even if Android closes the app)	暂停虚拟机并保存状态（即使 Android 关闭应用也能快速启动）
+Phone storage	手机存储
+Phone storage: 	手机存储：
+Please wait…	请稍候…
+Portrait	竖屏
+Power button sent. Press again to force power off	已发送电源键。再按一次强制关机
+Power off	关闭电源
+Power saving: off	省电：关
+Power saving: on	省电：开
+Press sound…	按键音…
+Private app storage	应用私有存储
+Processor	处理器
+Processors (guest cores)	处理器（客户机核心数）
+Properties…	属性…
+Rectangle	矩形
+Remove	移除
+Remove icon and sound	移除图标和声音
+Resuming…	正在恢复…
+Reverse order	倒序
+Right mouse	鼠标右键
+Rounded	圆角
+Running machine	运行中的虚拟机
+SD card	SD 卡
+Save	保存
+Save and exit	保存并退出
+Save the machine state for a fast start next time?	保存虚拟机状态以便下次快速启动？
+Saved	已保存
+Saving…	正在保存…
+Scaling filter	缩放滤镜
+Screen output	屏幕输出
+Screen scaling	屏幕缩放
+Second network card	第二块网卡
+Set name	方案名称
+Shape	形状
+Shared folder	共享文件夹
+Sharp pixels	清晰像素
+Show key bar at start	启动时显示按键栏
+Show speed (MIPS) and resolution	显示速度 (MIPS) 和分辨率
+Smooth	平滑
+Sound	声音
+Standard VGA / VESA (Windows 7+, Linux, DOS)	标准 VGA / VESA（Windows 7+、Linux、DOS）
+Stretch	拉伸
+Stretch to full screen	拉伸到全屏
+Sunset	日落
+System template (fills memory, disk and devices)	系统模板（自动填写内存、磁盘和设备）
+Tap a button first	请先轻点一个按钮
+Terminal	终端
+Text mode	文本模式
+The disk takes space only as data is written (DDI, VHD).	磁盘仅在写入数据时占用空间（DDI、VHD）。
+The virtual machine is running	虚拟机正在运行
+Toggle (first press holds, second releases)	切换（第一次按住，第二次松开）
+Touch input	触控输入
+Touchpad (relative)	触控板（相对）
+Touchpad, tap to click off	触控板，关闭轻点单击
+Translates 32-bit guest code to native ARM64/x86-64 code: up to 6x faster	将 32 位客户机代码翻译为原生 ARM64/x86-64 代码：最高快 6 倍
+Turn the machine off to change its settings (floppy and CD can be changed in the machine window).	请关闭虚拟机后再更改设置（软盘和光盘可在虚拟机窗口中更换）。
+VM clock offset, hours	虚拟机时钟偏移（小时）
+VM icon	虚拟机图标
+VMware SVGA 3D (Windows 7/8/10: DimoboxTools from the Guest Additions CD)	VMware SVGA 3D（Windows 7/8/10：增强功能光盘中的 DimoboxTools）
+VMware SVGA II (Windows 95/98: driver on Guest Additions CD; Linux)	VMware SVGA II（Windows 95/98：驱动在增强功能光盘中；Linux）
+Vibrate on button press	按键时振动
+Video	视频
+Video card	显卡
+Video memory: {0} MB	显存：{0} MB
+Virtual machines	虚拟机
+Volume keys = mouse buttons	音量键 = 鼠标按键
+WASD games	WASD 游戏
+When the app is minimized	应用最小化时
+Windows 95/98: Glide and Direct3D games; needs 3dfx drivers	Windows 95/98：Glide 和 Direct3D 游戏；需要 3dfx 驱动
+Windows 9x logo fix	Windows 9x 徽标修复
+\n\nWith the additions installed it appears as a new disk within seconds, otherwise after a restart of Windows.	\n\n安装增强功能后几秒内即显示为新磁盘，否则需重启 Windows。
+interpreter	解释器
+new {0} GB	新建 {0} GB
+no buttons	无按钮
+no hard disk	无硬盘
+none	无
+off	关
+virtio-gpu (Linux: any resolution; 3D later)	virtio-gpu（Linux：任意分辨率；3D 稍后支持）
+Machines: 	虚拟机：
+⚡ Extreme speed	⚡ 极速
+Scale (DPI) for «like this phone»: {0}%	“与本机相同”的缩放 (DPI)：{0}%
+To use a shared folder in phone storage, allow Dimobox «Access to all files».	要使用手机存储中的共享文件夹，请允许 Dimobox“访问所有文件”。
+Dimobox GPU (own video card, early: 2D; driver later)	Dimobox GPU（自有显卡，早期：2D；驱动稍后）
+OS store	系统商店
+OS store: ready machines	系统商店：现成虚拟机
+Download and create	下载并创建
+Loading the catalog...	正在加载目录...
+The machine is ready: 	虚拟机已就绪：
+Downloading	正在下载
+Unpacking (this can take a few minutes)	正在解压（可能需要几分钟）
+Connecting...	正在连接...
+Download: 	下载：
+Author: 	作者：
+Cancelled	已取消
+GPU driver (Turnip)	GPU 驱动 (Turnip)
+GPU driver (Vulkan)	GPU 驱动 (Vulkan)
+System driver (Adreno / Mali)	系统驱动 (Adreno / Mali)
+Check	检查
+Import…	导入…
+Delete	删除
+Checking Vulkan…	正在检查 Vulkan…
+Driver added: 	已添加驱动：
+LMB	左键
+RMB	右键
+MMB	中键
+USB devices	USB 设备
+USB device connected while a VM runs	虚拟机运行时连接了 USB 设备
+Keep in Android	留在 Android
+To the VM	给虚拟机
+If you don't answer the question in time:	如果未及时回答：
+no timer	不计时
+{0} s	{0} 秒
+not available (Android 10+ ARM64 needed)	不可用（需要 Android 10+ ARM64）
+another driver is active until the app restarts	在重启应用前仍使用另一个驱动
+Not a GPU driver: meta.json with libraryName is missing	不是 GPU 驱动：缺少含 libraryName 的 meta.json
+\nThe driver is remembered. 3D in machines (SVGA3D, virgl) goes through Zink on this driver. After changing the driver, restart the app.	\n驱动已记住。虚拟机中的 3D（SVGA3D、virgl）将通过此驱动上的 Zink 运行。更换驱动后请重启应用。
+System driver	系统驱动
+Server answered 	服务器返回 
+The catalog is empty.	目录为空。
+Not enough free space: need 	空间不足：需要 
+, free 	，可用 
+The download is damaged (SHA-256 does not match). Try again.	下载已损坏（SHA-256 不匹配）。请重试。
+Catalog address…	目录地址…
+Catalog address	目录地址
+Link to catalog.json. Empty — the main Dimobox catalog.	catalog.json 的链接。留空 — 使用 Dimobox 主目录。
+Needs on the phone: 	手机上占用：
+Unplugged: 	已拔出：
+No access to the device: 	无法访问设备：
+USB device	USB 设备
+Virtual machine	虚拟机
+ stays in Android: USB is off in this VM's settings (VM settings → USB)	 留在 Android：此虚拟机设置中 USB 已关闭（虚拟机设置 → USB）
+Connected: 	已连接：
+Where should it work?	要在哪里使用？
+In {0} s: 	{0} 秒后：
+USB is off in this VM's settings	此虚拟机设置中 USB 已关闭
+Cannot open 	无法打开 
+No free USB ports in the VM (4 max)	虚拟机中没有空闲的 USB 端口（最多 4 个）
+ → virtual machine	 → 虚拟机
+ → Android	 → Android
+No USB devices. Connect one through an OTG adapter.	没有 USB 设备。请通过 OTG 转接头连接。
+USB is off in this VM's settings (VM settings → USB). Turn it on and restart the VM.	此虚拟机设置中 USB 已关闭（虚拟机设置 → USB）。请开启并重启虚拟机。
+in the VM — tap to return to Android	在虚拟机中 — 点按交还给 Android
+in Android — tap to connect to the VM	在 Android 中 — 点按连接到虚拟机
+Phone USB devices (through OTG) can be passed into the VM: Wi-Fi adapters, phones in fastboot and others	手机的 USB 设备（通过 OTG）可以直通给虚拟机：Wi-Fi 网卡、fastboot 模式的手机等
+USB 2.0 controller (EHCI)	USB 2.0 控制器（EHCI）
+ keeps reconnecting — left in Android. To connect it again: VM menu → USB devices	 不断重新连接——已留在 Android。要再次连接：虚拟机菜单 → USB 设备
+Touch screen and tilt sensor	触摸屏和倾斜传感器
+Like a tablet: multitouch in Windows 7+ and Linux, tilt sensor in Windows 8+ and Linux; also in the VM menu while it runs	像平板一样：Windows 7+ 和 Linux 支持多点触控，Windows 8+ 和 Linux 支持倾斜传感器；运行中也可在虚拟机菜单中开关
+touch	触摸
+No free USB port in the VM (4 max): return a device to Android	虚拟机中没有空闲的 USB 端口（最多 4 个）：请把某个设备还给 Android
+Touch screen on: touch the VM screen with your fingers (Windows 7+, Linux; XP — as a mouse)	触摸屏已开启：用手指触摸虚拟机屏幕（Windows 7+、Linux；XP 中作为鼠标）
+Touch screen off: touchpad again	触摸屏已关闭：恢复触控板

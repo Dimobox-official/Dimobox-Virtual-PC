@@ -4,7 +4,14 @@
 #include "compat/iphlpapi.h"
 
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <algorithm>
+#include <limits>
+#include <fcntl.h>
+#include <unistd.h>
 
+#include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -13,10 +20,7 @@
 #include <string>
 #include <vector>
 
-#if __has_include("BakedFonts.h")
 #include "BakedFonts.h"
-#define DIMOBOX_HAS_BAKED_FONTS 1
-#endif
 
 // задаёт приложение (AndroidMain.cpp)
 std::string gDimoboxDataDir;
@@ -254,16 +258,183 @@ BOOL CopyFileW(LPCWSTR from, LPCWSTR to, BOOL failIfExists)
 }
 
 
-BOOL DimoboxCopyFile(const char* from, const char* to, BOOL failIfExists)
+static bool IsDocumentFd(const char* name)
 {
-    std::error_code ec;
-
-    std::filesystem::copy_file(from, to,
-        failIfExists ? std::filesystem::copy_options::none : std::filesystem::copy_options::overwrite_existing, ec);
-
-    return ec ? FALSE : TRUE;
+    return std::strncmp(name, "/proc/self/fd/", 14) == 0;
 }
 
+
+static int OpenCopyFd(const char* name, int flags)
+{
+    if (IsDocumentFd(name))
+    {
+        char* end = nullptr;
+        const long number = std::strtol(name + 14, &end, 10);
+        if (end == name + 14 || *end || number < 0 || number > std::numeric_limits<int>::max())
+        {
+            errno = EBADF;
+            return -1;
+        }
+        return fcntl((int)number, F_DUPFD_CLOEXEC, 0);
+    }
+    return open(name, flags | O_CLOEXEC, 0644);
+}
+
+
+// SAF: копируем через уже выданные дескрипторы, не меняя их позицию.
+BOOL DimoboxCopyImage(const char* from, const char* to, BOOL failIfExists)
+{
+    const bool sourceDocument = IsDocumentFd(from);
+    const bool document = IsDocumentFd(to);
+    if (document && failIfExists)
+    {
+        errno = EEXIST;
+        return FALSE;
+    }
+
+    const int in = OpenCopyFd(from, O_RDONLY);
+    if (in < 0)
+    {
+        return FALSE;
+    }
+
+    const int out = OpenCopyFd(to, O_WRONLY | O_CREAT | (failIfExists ? O_EXCL : 0));
+    if (out < 0)
+    {
+        const int error = errno;
+        close(in);
+        errno = error;
+        return FALSE;
+    }
+
+    const auto copy = [&]() -> bool
+    {
+        struct stat64 source{}, target{};
+        if (fstat64(in, &source) != 0 || fstat64(out, &target) != 0)
+        {
+            return false;
+        }
+        // SAF может выдать прокси-дескриптор. Для образа важен произвольный
+        // доступ, а не тип узла, указанный файловым провайдером.
+        auto imageSize = [](int fd, const struct stat64& info, bool isDocument) -> off64_t
+        {
+            if (S_ISREG(info.st_mode) && (!isDocument || info.st_size > 0))
+            {
+                return info.st_size;
+            }
+            if (!isDocument || S_ISDIR(info.st_mode))
+            {
+                errno = ESPIPE;
+                return -1;
+            }
+            const off64_t saved = lseek64(fd, 0, SEEK_CUR);
+            if (saved < 0)
+            {
+                return -1;
+            }
+            const off64_t size = lseek64(fd, 0, SEEK_END);
+            const int error = errno;
+            if (lseek64(fd, saved, SEEK_SET) < 0)
+            {
+                return -1;
+            }
+            errno = error;
+            return size;
+        };
+        const off64_t sourceSize = imageSize(in, source, sourceDocument);
+        if (sourceSize < 0)
+        {
+            return false;
+        }
+        const off64_t targetSize = imageSize(out, target, document);
+        if (targetSize < 0)
+        {
+            return false;
+        }
+        if (source.st_ino && source.st_dev == target.st_dev && source.st_ino == target.st_ino)
+        {
+            errno = EINVAL;
+            return false;
+        }
+        const int mode = fcntl(out, F_GETFL);
+        if (mode < 0)
+        {
+            return false;
+        }
+        if ((mode & O_ACCMODE) == O_RDONLY || (mode & O_APPEND))
+        {
+            errno = EACCES;
+            return false;
+        }
+
+        // В новом файле нулевые блоки остаются дырками. При откате в SAF
+        // записываем и нули, чтобы стереть любые данные после снимка.
+        if (!document && ftruncate64(out, 0) != 0)
+        {
+            return false;
+        }
+        std::vector<char> buffer(1 << 20);
+        for (off64_t pos = 0; pos < sourceSize;)
+        {
+            const size_t size = (size_t)std::min<off64_t>(buffer.size(), sourceSize - pos);
+            const ssize_t n = pread64(in, buffer.data(), size, pos);
+            if (n < 0 && errno == EINTR)
+            {
+                continue;
+            }
+            if (n <= 0)
+            {
+                if (n == 0) errno = EIO;
+                return false;
+            }
+            if (document || !std::all_of(buffer.data(), buffer.data() + n, [](char byte) { return byte == 0; }))
+            {
+                for (ssize_t done = 0; done < n;)
+                {
+                    const ssize_t written = pwrite64(out, buffer.data() + done, (size_t)(n - done), pos + done);
+                    if (written < 0 && errno == EINTR)
+                    {
+                        continue;
+                    }
+                    if (written <= 0)
+                    {
+                        if (written == 0) errno = EIO;
+                        return false;
+                    }
+                    done += written;
+                }
+            }
+            pos += n;
+        }
+        return ((document && targetSize == sourceSize) || ftruncate64(out, sourceSize) == 0) &&
+            fsync(out) == 0;
+    };
+
+    const bool copied = copy();
+    int error = copied ? 0 : errno;
+    close(in);
+    if (close(out) != 0 && copied)
+    {
+        error = errno;
+    }
+    errno = error;
+    return copied && !error ? TRUE : FALSE;
+}
+
+
+BOOL DimoboxCopyFile(const char* from, const char* to, BOOL failIfExists)
+{
+    if (IsDocumentFd(from) || IsDocumentFd(to))
+    {
+        return DimoboxCopyImage(from, to, failIfExists);
+    }
+
+    std::error_code ec;
+    const bool copied = std::filesystem::copy_file(from, to,
+        failIfExists ? std::filesystem::copy_options::none : std::filesystem::copy_options::overwrite_existing, ec);
+    errno = ec.value();
+    return copied ? TRUE : FALSE;
+}
 
 unsigned long GetNetworkParams(FIXED_INFO* info, uint32_t* size)
 {
@@ -285,7 +456,6 @@ unsigned long GetNetworkParams(FIXED_INFO* info, uint32_t* size)
 }
 
 
-#ifdef DIMOBOX_HAS_BAKED_FONTS
 // шрифты, снятые с Windows (BakedFonts.h, генерирует DimoboxCore.exe --bake-fonts)
 // маски текста заставки (Segoe UI)
 const uint8_t* PcBakedLogoText(size_t& size)
@@ -310,24 +480,6 @@ void PcBakedScreenFont(std::vector<uint8_t>& font, int height)
 
     font.assign(src, src + 256 * height);
 }
-#else
-// The public build uses the existing built-in GUI and screen font fallbacks.
-const uint8_t* PcBakedLogoText(size_t& size)
-{
-    size = 0;
-    return nullptr;
-}
-
-const uint8_t* PcBakedGuiFont(int)
-{
-    return nullptr;
-}
-
-void PcBakedScreenFont(std::vector<uint8_t>&, int)
-{
-    // Lang::ScreenFont already seeded the buffer with the built-in PC font.
-}
-#endif
 
 
 // графическая оболочка DimoboxOS (зелёная) работает через окно SDL — на Android её нет, Dimobox Core GUI есть

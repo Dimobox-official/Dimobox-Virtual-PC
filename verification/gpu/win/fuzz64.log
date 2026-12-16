@@ -1,0 +1,3 @@
+CPU fuzz 64 (gpr<->xmm): 2400 runs, 0 mismatches
+CPU fuzz 64 (memory): 71434 runs, 0 mismatches
+CPU fuzz 64: 116684 runs, 0 mismatches

@@ -134,11 +134,21 @@ object ControlProfiles {
     private fun stick(label: String, x: Float, y: Float, up: String, down: String, left: String, right: String) =
         Control("stick", label, mutableListOf(PcKeys.code(up)!!, PcKeys.code(down)!!, PcKeys.code(left)!!, PcKeys.code(right)!!), x, y, 0.22f)
 
-    const val VECTRAS = "Vectras"
+    const val VECTRAS = "Vectras VM"
+    private const val OLD_VECTRAS = "Vectras"
 
-    // готовые наборы; «Vectras» — раскладка как в Vectras VM (появляется и у тех, у кого наборы уже есть)
+    // старое имя набора (до 2.9.0) -> новое
+    fun fixName(name: String) = if (name == OLD_VECTRAS) VECTRAS else name
+
+    // готовые наборы; «Vectras VM» — раскладка как в Vectras VM (появляется и у тех, у кого наборы уже есть)
     private fun ensureDefaults(ctx: Context) {
         val d = dir(ctx)
+        // набор «Vectras» из старых версий переименовываем вместе с его файлами
+        val old = File(d, "$OLD_VECTRAS.json")
+        if (old.exists() && !File(d, "$VECTRAS.json").exists()) {
+            old.renameTo(File(d, "$VECTRAS.json"))
+            File(d, "$OLD_VECTRAS.files").takeIf { it.exists() }?.renameTo(File(d, "$VECTRAS.files"))
+        }
         if (!File(d, "$VECTRAS.json").exists()) {
             fun k(label: String, x: Float, y: Float, w: Float, vararg names: String) =
                 Control("key", label, names.mapNotNull { PcKeys.code(it) }.toMutableList(), x, y, 0.062f, width = w)
@@ -156,15 +166,15 @@ object ControlProfiles {
             ))
         }
         if ((d.listFiles()?.count { it.extension == "json" } ?: 0) > 1) return
-        save(ctx, "Игры WASD", listOf(
+        save(ctx, T.t("WASD games", "Игры WASD", "Ігри WASD"), listOf(
             stick("WASD", 0.14f, 0.68f, "W", "S", "A", "D"),
             key("Space", 0.86f, 0.80f, 0.11f, "Space"), key("Shift", 0.74f, 0.86f, 0.085f, "Shift"),
             key("Ctrl", 0.74f, 0.70f, 0.085f, "Ctrl"), key("E", 0.86f, 0.62f, 0.08f, "E"), key("R", 0.95f, 0.62f, 0.07f, "R"),
             key("Esc", 0.05f, 0.12f, 0.07f, "Esc"), key("Tab", 0.14f, 0.12f, 0.07f, "Tab"),
-            Control("key", "ЛКМ", mutableListOf(PcKeys.MOUSE_LEFT), 0.95f, 0.80f, 0.09f, shape = "circle"),
-            Control("key", "ПКМ", mutableListOf(PcKeys.MOUSE_RIGHT), 0.95f, 0.45f, 0.08f, shape = "circle"),
+            Control("key", T.t("LMB", "ЛКМ", "ЛКМ"), mutableListOf(PcKeys.MOUSE_LEFT), 0.95f, 0.80f, 0.09f, shape = "circle"),
+            Control("key", T.t("RMB", "ПКМ", "ПКМ"), mutableListOf(PcKeys.MOUSE_RIGHT), 0.95f, 0.45f, 0.08f, shape = "circle"),
         ))
-        save(ctx, "Стрелки", listOf(
+        save(ctx, T.t("Arrows", "Стрелки", "Стрілки"), listOf(
             stick("←↑→", 0.14f, 0.68f, "↑", "↓", "←", "→"),
             key("Enter", 0.86f, 0.78f, 0.11f, "Enter"), key("Esc", 0.86f, 0.58f, 0.085f, "Esc"),
             key("Space", 0.74f, 0.85f, 0.085f, "Space"), key("Alt", 0.74f, 0.68f, 0.08f, "Alt"),
@@ -174,7 +184,7 @@ object ControlProfiles {
             key("Alt+F4", 0.25f, 0.88f, 0.08f, "Alt", "F4"), key("Esc", 0.05f, 0.12f, 0.07f, "Esc"),
             key("Enter", 0.94f, 0.88f, 0.08f, "Enter"), key("Ctrl+C", 0.74f, 0.88f, 0.08f, "Ctrl", "C"),
             key("Ctrl+V", 0.84f, 0.88f, 0.08f, "Ctrl", "V"),
-            Control("key", "ПКМ", mutableListOf(PcKeys.MOUSE_RIGHT), 0.94f, 0.70f, 0.08f),
+            Control("key", T.t("RMB", "ПКМ", "ПКМ"), mutableListOf(PcKeys.MOUSE_RIGHT), 0.94f, 0.70f, 0.08f),
         ))
     }
 }

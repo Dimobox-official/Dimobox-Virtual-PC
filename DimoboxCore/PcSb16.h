@@ -71,7 +71,7 @@ private:
 };
 
 
-// Sound Blaster 16 (DSP 4.05) на 220h, IRQ 5, DMA 1 (8 бит) и 5 (16 бит), микшер CT1745, плюс OPL3 (FM 18 каналов).
+// Sound Blaster 16 (DSP 4.05) на 220h, по умолчанию IRQ 5 и DMA 1/5, микшер CT1745, OPL3 (FM 18 каналов).
 // Цифровой звук берётся из памяти через контроллер DMA 8237 и отдаётся в поток звука хоста.
 class PcSb16 : public AudioSource
 {
@@ -153,6 +153,7 @@ private:
     uint32_t pcmRate = 22050;
     double pcmPos = 0;
     bool pcmPrimed = false;         // запас набран: без него звук рвётся на каждом опустошении очереди (треск, писк)
+    bool pcmStreaming = false;      // для потока звука, защищено lock
 
     void Command(uint8_t value);
 

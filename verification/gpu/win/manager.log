@@ -1,0 +1,11 @@
+[PASS] create Win32 dialog
+[PASS] SCSI off initially disables disk controls
+[PASS] all seven target rows available
+[PASS] cancel before applying leaves both models intact
+[PASS] read controls, detach ID 0, attach Cyrillic CD at ID 6
+[PASS] commit changes only ISA and SCSI
+[PASS] disabling adapter retains disks and types
+[PASS] reject primary disk aliased by SCSI
+[PASS] reject writable duplicate
+[PASS] allow multiple read-only CDs
+[PASS] save and reload vm.cfg with both controllers and six distinct images

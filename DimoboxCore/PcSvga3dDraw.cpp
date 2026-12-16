@@ -1,4 +1,5 @@
 #include "PcSvga3d.h"
+#include "PcSm3Filter.h"
 #include "PcVmsvga.h"
 #include <algorithm>
 #include <cmath>
@@ -143,37 +144,51 @@ Vec4 PcSvga3d::Sample(int sampler, const Vec4& coord, float lod, int mode)
 
     const uint32_t* ts = drawCtx->ts[sampler];
     auto it = surfaces.find(ts[TsBindTexture]);
-    Mip* m = Image(ts[TsBindTexture], 0, 0);
-
-    if (!m || it == surfaces.end() || m->data.empty())
+    if (it == surfaces.end() || !it->second.mips || it->second.images.empty())
     {
         return Vec4{ 0, 0, 0, 1 };
     }
 
-    uint32_t format = it->second.format;
+    // Sample always addresses face 0, mip 0. Keep Image's lazy allocation
+    // without looking up the same surface a second time for every fragment.
+    Mip* m = &it->second.images.front();
+    m->Alloc();
+    if (m->data.empty() || !m->width || !m->height) return Vec4{ 0, 0, 0, 1 };
+    const uint32_t format = it->second.format;
+    const bool rgba = (format == 1 || format == 2) && !(it->second.flags & ((1u << 3) | (1u << 4)));
+    const bool compressed = !rgba && Compressed(format);
+    const uint32_t bpp = rgba ? 4 : compressed ? 0 : BytesPerPixel(format, it->second.flags);
 
-    auto address = [](float t, uint32_t mode, uint32_t size) -> int
+    auto address = [](int i, uint32_t mode, uint32_t size) -> int
     {
-        int i = (int)std::floor(t);
+        if ((uint32_t)i < size) return i;
 
         switch (mode)
         {
         case 2:     // MIRROR
         {
             int period = (int)size * 2;
-            int k = ((i % period) + period) % period;
+            int k = i % period;
+            if (k < 0) k += period;
             return k < (int)size ? k : period - 1 - k;
         }
         case 3: case 4: case 6:     // CLAMP, BORDER, EDGE
             return std::clamp(i, 0, (int)size - 1);
         default:    // WRAP
-            return ((i % (int)size) + (int)size) % (int)size;
+            if (!(size & (size - 1))) return (int)((uint32_t)i & (size - 1));
+            int k = i % (int)size;
+            return k < 0 ? k + (int)size : k;
         }
     };
 
+    auto rgbaTexel = [&](int x, int y) -> Vec4
+    {
+        const uint8_t* p = m->data.data() + (size_t)y * m->pitch + (size_t)x * 4;
+        return Vec4{ p[2] / 255.0f, p[1] / 255.0f, p[0] / 255.0f, format == 1 ? 1.0f : p[3] / 255.0f };
+    };
     auto texel = [&](int x, int y) -> Vec4
     {
-        if (Compressed(format))
+        if (compressed)
         {
             // DXT1/3/5: цвета блока 4x4
             uint32_t bw = (m->width + 3) / 4;
@@ -229,7 +244,6 @@ Vec4 PcSvga3d::Sample(int sampler, const Vec4& coord, float lod, int mode)
             return Vec4{ col[0], col[1], col[2], alpha };
         }
 
-        uint32_t bpp = BytesPerPixel(format, it->second.flags);
         const uint8_t* p = m->data.data() + (size_t)y * m->pitch + (size_t)x * bpp;
 
         switch (format)
@@ -251,14 +265,26 @@ Vec4 PcSvga3d::Sample(int sampler, const Vec4& coord, float lod, int mode)
 
     if (!linear)
     {
-        return texel(address(coord.x * m->width, ts[TsAddressU], m->width), address(coord.y * m->height, ts[TsAddressV], m->height));
+        int x = address((int)std::floor(coord.x * m->width), ts[TsAddressU], m->width);
+        int y = address((int)std::floor(coord.y * m->height), ts[TsAddressV], m->height);
+        return rgba ? rgbaTexel(x, y) : texel(x, y);
     }
 
     int x0 = (int)std::floor(u), y0 = (int)std::floor(v);
     float fx = u - x0, fy = v - y0;
-    int ax0 = address((float)x0, ts[TsAddressU], m->width), ax1 = address((float)x0 + 1, ts[TsAddressU], m->width);
-    int ay0 = address((float)y0, ts[TsAddressV], m->height), ay1 = address((float)y0 + 1, ts[TsAddressV], m->height);
-    Vec4 a = texel(ax0, ay0), b = texel(ax1, ay0), c = texel(ax0, ay1), d = texel(ax1, ay1), o;
+    int ax0 = address(x0, ts[TsAddressU], m->width), ax1 = address((int)((float)x0 + 1), ts[TsAddressU], m->width);
+    int ay0 = address(y0, ts[TsAddressV], m->height), ay1 = address((int)((float)y0 + 1), ts[TsAddressV], m->height);
+    Vec4 a, b, c, d, o;
+    if (rgba)
+    {
+        a = rgbaTexel(ax0, ay0); b = rgbaTexel(ax1, ay0);
+        c = rgbaTexel(ax0, ay1); d = rgbaTexel(ax1, ay1);
+    }
+    else
+    {
+        a = texel(ax0, ay0); b = texel(ax1, ay0);
+        c = texel(ax0, ay1); d = texel(ax1, ay1);
+    }
 
     for (int k = 0; k < 4; k++)
     {
@@ -288,7 +314,20 @@ void PcSvga3d::Draw(const uint32_t* b, uint32_t size)
     draws++;
 
     // отладка (headless: trace.txt): почему первые отрисовки ничего не дали
-    bool debug = pcTrace && draws <= 12;
+    // DIMOBOX_DRAWLOG=N — ещё все отрисовки кадра номер N (после N-го PRESENT): треугольники, пиксели, первая вершина и цвет
+    static const uint64_t logFrame = []
+    {
+        char* v = nullptr;
+        size_t len = 0;
+        _dupenv_s(&v, &len, "DIMOBOX_DRAWLOG");
+        uint64_t n = v ? (uint64_t)std::strtoull(v, nullptr, 10) : 0ull;
+        free(v);
+        return n;
+    }();
+    bool debug = pcTrace && (draws <= 12 || (logFrame && presents == logFrame));
+    const uint64_t trisBefore = trisOut, pixelsBefore = pixelsOut;
+    Vec4 firstPos{}, firstColor{};
+    bool havePos = false, haveColor = false;
     auto why = [&](const char* text) { if (debug) std::fprintf(pcTrace, "svga3d draw %llu: %s\n", (unsigned long long)draws, text); };
 
     auto cit = contexts.find(b[0]);
@@ -308,6 +347,8 @@ void PcSvga3d::Draw(const uint32_t* b, uint32_t size)
     const bool ffVs = vsIt == ctx.shaders.end(), ffPs = psIt == ctx.shaders.end();
     const Sm3::Shader& vs = ffVs ? noShader : *vsIt->second;
     const Sm3::Shader& ps = ffPs ? noShader : *psIt->second;
+    const bool sharedAlpha = !ffPs && !ffVs && Sm3::NeedsSharedAlphaTexture(
+        Sm3::AlphaFilterTaps(vs, ps), [&](unsigned s) { return surfaces.count(ctx.ts[s][TsBindTexture]) != 0; });
 
     Mip* rt = Image(ctx.targets[2].sid, ctx.targets[2].face, ctx.targets[2].mip);
     auto rtIt = surfaces.find(ctx.targets[2].sid);
@@ -408,7 +449,42 @@ void PcSvga3d::Draw(const uint32_t* b, uint32_t size)
         return -1;
     };
 
-    if (ps.major >= 3)
+    // Fixed-function texture bindings are invariant for this draw. Only the
+    // selected coordinates and colors are read, often just diffuse color.
+    enum { TsColorOp = 2, TsColorArg1 = 3, TsColorArg2 = 4, TsAlphaOp = 5, TsAlphaArg1 = 6, TsAlphaArg2 = 7, TsCoordIndex = 14 };
+    struct Stage { uint32_t color, alpha; int coord; };
+    Stage stages[8];
+    int stageCount = 0;
+    if (ffPs)
+    {
+        unsigned coords = 0;
+        bool specular = ctx.rs[7] != 0;
+        for (int s = 0; s < 8; ++s)
+        {
+            const uint32_t* st = ctx.ts[s];
+            uint32_t color = st[TsColorOp], alpha = st[TsAlphaOp];
+            if (color == 1 || (!color && s)) break;
+            bool bound = surfaces.count(st[TsBindTexture]) != 0;
+            if (!color && !bound) break;
+            int coord = bound ? (int)(st[TsCoordIndex] & 7) : -1;
+            if (bound) coords |= 1u << coord;
+            for (int arg : { TsColorArg1, TsColorArg2, TsAlphaArg1, TsAlphaArg2 })
+                specular |= (st[arg] & 15) == 5;
+            stages[stageCount++] = { color ? color : 4, alpha > 1 ? alpha : 3, coord };
+        }
+        for (int i = 0; i <= (int)specular; ++i)
+        {
+            int s = slotOf(10u << 4 | (uint32_t)i);
+            if (s >= 0) psIns.push_back(PsIn{ s, i, false });
+        }
+        for (int i = 0; i < 8; ++i)
+        {
+            if (!(coords & (1u << i))) continue;
+            int s = slotOf(5u << 4 | (uint32_t)i);
+            if (s >= 0) psIns.push_back(PsIn{ s, i, true });
+        }
+    }
+    else if (ps.major >= 3)
     {
         for (const auto& d : ps.decls)
         {
@@ -518,41 +594,38 @@ void PcSvga3d::Draw(const uint32_t* b, uint32_t size)
         return v;
     };
 
+    // Most fixed-function draws use one texture multiplied by diffuse RGB.
+    // The alpha operation and both argument pairs must also match.
+    const auto* t0 = ctx.ts[0];
+    const bool modulate = stageCount == 1 && stages[0].coord >= 0 && !ctx.rs[7] &&
+        stages[0].color == 4 && (stages[0].alpha == 3 || stages[0].alpha == 4) &&
+        (!t0[TsColorArg1] || t0[TsColorArg1] == 4) && (!t0[TsColorArg2] || t0[TsColorArg2] == 2) &&
+        (!t0[TsAlphaArg1] || t0[TsAlphaArg1] == 4) && (!t0[TsAlphaArg2] || t0[TsAlphaArg2] == 2);
+
     // фиксированный конвейер, пиксель: стадии текстур (COLOROP/ALPHAOP). Вход: e.v[0], e.v[1] — цвета, e.t[] — координаты
     auto ffPixel = [&](Sm3::Env& e) -> Vec4
     {
-        enum { TsBind = 1, TsColorOp = 2, TsColorArg1 = 3, TsColorArg2 = 4, TsAlphaOp = 5, TsAlphaArg1 = 6, TsAlphaArg2 = 7, TsCoordIndex = 14 };
         const Vec4 diffuse = e.v[0];
+        if (modulate)
+        {
+            Vec4 t = Sample(0, e.t[stages[0].coord], 0, 0);
+            return Vec4{ std::clamp(t.x * diffuse.x, 0.0f, 1.0f), std::clamp(t.y * diffuse.y, 0.0f, 1.0f),
+                std::clamp(t.z * diffuse.z, 0.0f, 1.0f),
+                std::clamp(stages[0].alpha == 4 ? t.w * diffuse.w : diffuse.w, 0.0f, 1.0f) };
+        }
         Vec4 cur = diffuse;
 
-        for (int s = 0; s < 8; s++)
+        for (int s = 0; s < stageCount; s++)
         {
             const uint32_t* st = ctx.ts[s];
-            const bool bound = surfaces.count(st[TsBind]) != 0;
-            uint32_t cop = st[TsColorOp], aop = st[TsAlphaOp];
-
-            // не задано: стадия 0 — текстура * цвет вершины, если текстура есть; дальше — конец
-            if (cop == 0)
-            {
-                if (s > 0 || !bound) break;
-                cop = 4;
-            }
-
-            if (cop == 1)
-            {
-                break;
-            }
-
-            if (aop == 0 || aop == 1)
-            {
-                aop = 3;    // альфа без изменений (SELECTARG2 = текущая)
-            }
+            const Stage& stage = stages[s];
+            uint32_t cop = stage.color, aop = stage.alpha;
 
             Vec4 tex{ 1, 1, 1, 1 };
 
-            if (bound)
+            if (stage.coord >= 0)
             {
-                tex = Sample(s, e.t[st[TsCoordIndex] & 7], 0, 0);
+                tex = Sample(s, e.t[stage.coord], 0, 0);
             }
 
             auto arg = [&](uint32_t code, uint32_t fallback) -> Vec4
@@ -656,6 +729,12 @@ void PcSvga3d::Draw(const uint32_t* b, uint32_t size)
         Vtx v;
         v.pos = vs.major >= 3 ? (posReg >= 0 && posReg < 16 ? e.o[posReg] : Vec4{}) : e.oPos;
 
+        if (debug && !havePos)
+        {
+            firstPos = v.pos;
+            havePos = true;
+        }
+
         for (size_t i = 0; i < outs.size(); i++)
         {
             int r = outs[i].reg;
@@ -679,6 +758,7 @@ void PcSvga3d::Draw(const uint32_t* b, uint32_t size)
     bool zTest = rs[RsZEnable] != 0 && zb, zWrite = rs[RsZWriteEnable] != 0 && zb;
     bool blend = rs[RsBlendEnable] != 0;
     uint32_t writeMask = rs[RsColorWriteEnable];
+    bool readDestination = blend || (writeMask & 15) != 15;
     size_t nvar = outs.size();
 
     // один треугольник в экранных координатах
@@ -723,6 +803,10 @@ void PcSvga3d::Draw(const uint32_t* b, uint32_t size)
         e.ci = ctx.psInt;
         e.cb = ctx.psBool;
         e.sample = ::Sample;
+        if (sharedAlpha)
+            e.sample = [](void* user, int, const Vec4& uv, float lod, int mode) {
+                return static_cast<PcSvga3d*>(user)->Sample(0, uv, lod, mode);
+            };
         e.user = this;
         e.vFace = front ? 1.0f : -1.0f;
 
@@ -746,10 +830,13 @@ void PcSvga3d::Draw(const uint32_t* b, uint32_t size)
                 uint8_t* zp = nullptr;
                 float stored = 1;
 
-                if (zb)
+                if (zWrite || zTest)
                 {
                     zp = zb->data.data() + (size_t)y * zb->pitch + (size_t)x * (zFormat == 8 ? 2 : 4);
+                }
 
+                if (zTest)
+                {
                     if (zFormat == 8)
                     {
                         stored = (zp[0] | (zp[1] << 8)) / 65535.0f;
@@ -848,15 +935,21 @@ void PcSvga3d::Draw(const uint32_t* b, uint32_t size)
 
                 pixelsOut++;
                 Vec4 c = e.oC[0];
-                uint8_t* dst = rt->data.data() + (size_t)y * rt->pitch + (size_t)x * rtBpp;
-                float dr, dg, db, da;
 
-                if (rtBpp == 2)
+                if (debug && !haveColor)
+                {
+                    firstColor = c;
+                    haveColor = true;
+                }
+                uint8_t* dst = rt->data.data() + (size_t)y * rt->pitch + (size_t)x * rtBpp;
+                float dr = 0, dg = 0, db = 0, da = 0;
+
+                if (readDestination && rtBpp == 2)
                 {
                     uint16_t d = (uint16_t)(dst[0] | (dst[1] << 8));
                     dr = ((d >> 11) & 31) / 31.0f; dg = ((d >> 5) & 63) / 63.0f; db = (d & 31) / 31.0f; da = 1;
                 }
-                else
+                else if (readDestination)
                 {
                     db = dst[0] / 255.0f; dg = dst[1] / 255.0f; dr = dst[2] / 255.0f; da = rtFormat == 1 ? 1.0f : dst[3] / 255.0f;
                 }
@@ -1043,8 +1136,17 @@ void PcSvga3d::Draw(const uint32_t* b, uint32_t size)
             else if (type == 6) { i0 = 0; i1 = p + 1; i2 = p + 2; }
             else break;
 
-            Vtx a = vertex(index(i0)), b2 = vertex(index(i1)), c = vertex(index(i2));
-            clipped(a, b2, c);
+            // unordered_map rehash preserves references to cached vertices.
+            const Vtx& a = vertex(index(i0));
+            const Vtx& b2 = vertex(index(i1));
+            const Vtx& c = vertex(index(i2));
+            auto inside = [](const Vtx& v) { return v.pos.w >= 1e-5f && v.pos.z >= 0; };
+            if (inside(a) && inside(b2) && inside(c))
+            {
+                const Vtx* tri[] = { &a, &b2, &c };
+                raster(tri);
+            }
+            else clipped(a, b2, c);
         }
     }
 
@@ -1055,6 +1157,8 @@ void PcSvga3d::Draw(const uint32_t* b, uint32_t size)
         std::fprintf(pcTrace, "svga3d draw %llu: rt %ux%u fmt %u, vs %d.%d (%zu instr) ps %d.%d (%zu instr), binds %zu outs %zu psIns %zu, "
             "tris %llu px %llu, vp %.0f,%.0f %.0fx%.0f\n", (unsigned long long)draws, rt->width, rt->height, rtFormat, vs.major, vs.minor,
             vs.code.size(), ps.major, ps.minor, ps.code.size(), binds.size(), outs.size(), psIns.size(),
-            (unsigned long long)trisOut, (unsigned long long)pixelsOut, vx, vy, vw, vh);
+            (unsigned long long)(trisOut - trisBefore), (unsigned long long)(pixelsOut - pixelsBefore), vx, vy, vw, vh);
+        std::fprintf(pcTrace, "svga3d draw %llu: pos0 %g %g %g %g color0 %g %g %g %g\n", (unsigned long long)draws,
+            firstPos.x, firstPos.y, firstPos.z, firstPos.w, firstColor.x, firstColor.y, firstColor.z, firstColor.w);
     }
 }

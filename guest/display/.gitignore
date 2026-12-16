@@ -1,0 +1,6 @@
+out/
+xpdm/out/
+objfre_*/
+*.log
+*.err
+*.wrn

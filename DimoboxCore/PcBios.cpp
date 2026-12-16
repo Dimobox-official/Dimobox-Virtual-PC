@@ -1,5 +1,6 @@
 ﻿#include "PcBios.h"
 #include "PcMachine.h"
+#include "PcVideoLimits.h"
 #include "PcFont.h"
 #include "Lang.h"
 #include "PcGui.h"
@@ -278,7 +279,9 @@ void PcBios::RunV86VideoWrites()
         code.back() = (uint8_t)(int8_t)((int)loop - (int)code.size());
     }
 
-    code.insert(code.end(), { 0x07, 0x1F, 0x61, 0x9D, 0x0F, 0xFF, 0xFD, 0xEA }); // restore, mark completion, jmp far
+    // без ловушки 0F FF: её перехватывает VDD Win9x и загрузка висит (HANDOFF сессии 12-13);
+    // возврат в гостевой код — только jmp far
+    code.insert(code.end(), { 0x07, 0x1F, 0x61, 0x9D, 0xEA }); // restore, jmp far
     uint16_t returnIp = (uint16_t)c.eip;
     uint16_t returnCs = c.seg[PcCpu::CS].sel;
     code.push_back((uint8_t)returnIp);
@@ -484,22 +487,23 @@ void PcBios::BuildRom()
     {
         uint8_t* t = rom + (d == 0 ? DiskParams0 : DiskParams1);
 
-        if (!m.hdd[d].IsOpen())
+        PcDisk* disk = BiosHdd(d);
+        if (!disk)
         {
             continue;
         }
 
-        uint16_t cyl = (uint16_t)m.hdd[d].cylinders;
+        uint16_t cyl = (uint16_t)disk->cylinders;
 
         t[0] = (uint8_t)cyl;
         t[1] = (uint8_t)(cyl >> 8);
-        t[2] = (uint8_t)m.hdd[d].heads;
+        t[2] = (uint8_t)disk->heads;
         t[5] = 0xFF;
         t[6] = 0xFF;
-        t[8] = m.hdd[d].heads > 8 ? 0x08 : 0x00;
+        t[8] = disk->heads > 8 ? 0x08 : 0x00;
         t[12] = (uint8_t)cyl;
         t[13] = (uint8_t)(cyl >> 8);
-        t[14] = (uint8_t)m.hdd[d].sectorsPerTrack;
+        t[14] = (uint8_t)disk->sectorsPerTrack;
     }
 
     // таблица возможностей видео (INT 10h AH=1Bh): режимы 0..7, 0Dh..13h
@@ -557,7 +561,7 @@ void PcBios::BuildRom()
     video[0x104] = 0xF0;
 
     // VBE 4F00..4F03 настоящим кодом (для программного эмулятора x86 в Windows 7/8/10), остальное — в BIOS
-    BuildVbeRom(video, (uint32_t)m.vram.size(), int10);
+    BuildVbeRom(video, m.pci.vramBytes, int10);
 
     uint8_t sum = 0;
 
@@ -620,10 +624,17 @@ void PcBios::BuildDataArea()
     std::memset(m.ram + 0x400, 0, 0x100);
 
     int floppies = m.floppy[1].IsOpen() ? 2 : 1;
-    int disks = (m.hdd[0].IsOpen() ? 1 : 0) + (m.hdd[1].IsOpen() ? 1 : 0);
+    int disks = 0;
 
-    // оборудование: дисководы, 80x25 цвет
-    SetBda16(0x10, (uint16_t)(0x0001 | 0x0002 | 0x0004 | 0x0020 | ((floppies - 1) << 6)));
+    while (disks < 10 && BiosHdd(disks))
+    {
+        disks++;
+    }
+
+    // оборудование: дисководы, 80x25 цвет и COM1.
+    SetBda16(0x00, 0x3F8);
+    SetBda16(0x02, m.config.modem ? 0x2F8 : 0);
+    SetBda16(0x10, (uint16_t)((m.config.modem ? 0x0400 : 0x0200) | 0x0001 | 0x0002 | 0x0004 | 0x0020 | ((floppies - 1) << 6)));
     SetBda16(0x13, 639);
     SetBda16(0x0E, 0x9FC0);
 
@@ -703,6 +714,12 @@ void PcBios::Post()
                 std::to_string(m.hdd[d].cylinders) + "/" + std::to_string(m.hdd[d].heads) + "/" +
                 std::to_string(m.hdd[d].sectorsPerTrack) + ")\r\n", 0x07);
         }
+    }
+
+    if (m.usbDisk.IsOpen())
+    {
+        Print("USB flash: " + std::to_string(m.usbDisk.sectors / 2048) + " MB" +
+            (m.usbDisk.volatileWrites ? " (read-only)" : "") + "\r\n", 0x07);
     }
 
     if (m.cdrom.IsOpen())
@@ -817,7 +834,7 @@ bool PcBios::BootCd()
         }
 
         std::memcpy(m.ram + target, image.data(), bytes);
-        m.cpu.JitWritten(target, bytes);
+        m.CodeWritten(target, bytes);
 
         elTorito.active = true;
 
@@ -852,7 +869,7 @@ bool PcBios::BootCd()
         }
 
         std::memcpy(m.ram + 0x7C00, sector, 512);
-        m.cpu.JitWritten(0x7C00, 512);
+        m.CodeWritten(0x7C00, 512);
 
         elTorito.active = true;
 
@@ -872,9 +889,31 @@ bool PcBios::Boot(int from)
     elTorito = ElTorito();
 
     // порядок устройств из Setup (Boot option #1..#3)
-    std::string order[3];
+    std::string setup[3];
 
-    m.config.BootSequence(order);
+    m.config.BootSequence(setup);
+
+    // USB-флешка телефона — сразу после жёсткого диска (пустой новый диск пропускается, и установщик с флешки
+    // стартует сам, а после установки грузится уже жёсткий диск) или первой, если так выбрано в настройках машины
+    std::string order[4];
+    int count = 0;
+
+    if (m.config.usbBootFirst)
+    {
+        order[count++] = "usb";
+    }
+
+    for (const std::string& d : setup)
+    {
+        order[count++] = d;
+
+        if (d == "hdd" && !m.config.usbBootFirst)
+        {
+            order[count++] = "usb";
+        }
+    }
+
+    usbFirst = false;
 
     if (from == 0)
     {
@@ -884,7 +923,7 @@ bool PcBios::Boot(int from)
         Win9xLogoFix();
     }
 
-    for (int i = from; i < 3; i++)
+    for (int i = from; i < count; i++)
     {
         const std::string& d = order[i];
 
@@ -901,7 +940,7 @@ bool PcBios::Boot(int from)
             if (m.floppy[0].IsOpen() && m.floppy[0].Read(0, 1, sector))
             {
                 std::memcpy(m.ram + 0x7C00, sector, 512);
-                m.cpu.JitWritten(0x7C00, 512);
+                m.CodeWritten(0x7C00, 512);
 
                 StartBoot(0x00, "floppy A:");
                 return true;
@@ -909,12 +948,26 @@ bool PcBios::Boot(int from)
         }
         else if (d == "hdd")
         {
-            if (m.hdd[0].IsOpen() && m.hdd[0].Read(0, 1, sector) && sector[510] == 0x55 && sector[511] == 0xAA)
+            PcDisk* bootDisk = BiosHdd(0);
+            if (bootDisk && bootDisk->Read(0, 1, sector) && sector[510] == 0x55 && sector[511] == 0xAA)
             {
                 std::memcpy(m.ram + 0x7C00, sector, 512);
-                m.cpu.JitWritten(0x7C00, 512);
+                m.CodeWritten(0x7C00, 512);
 
                 StartBoot(0x80, "hard disk C:");
+                return true;
+            }
+        }
+        else if (d == "usb")
+        {
+            if (m.usbDisk.IsOpen() && m.usbDisk.Read(0, 1, sector) && sector[510] == 0x55 && sector[511] == 0xAA)
+            {
+                usbFirst = true;
+
+                std::memcpy(m.ram + 0x7C00, sector, 512);
+                m.CodeWritten(0x7C00, 512);
+
+                StartBoot(0x80, "USB flash drive");
                 return true;
             }
         }
@@ -924,7 +977,7 @@ bool PcBios::Boot(int from)
         }
     }
 
-    bootNext = 3;
+    bootNext = 4;
 
     return false;
 }
@@ -1037,7 +1090,7 @@ void PcBios::Hle(uint8_t vector)
     case 0x18:
         // на устройстве нет системы (пустой MBR): как настоящий BIOS, пробуем следующее
         // по порядку загрузки, а если не осталось — экран с выбором Dimobox Core / BIOS Setup
-        if (bootNext < 3 && Boot(bootNext))
+        if (bootNext < 4 && Boot(bootNext))
         {
             return;
         }
@@ -1791,16 +1844,65 @@ PcDisk* PcBios::DiskFor(uint8_t drive, bool& exists)
         return m.floppy[drive].IsOpen() ? &m.floppy[drive] : nullptr;
     }
 
-    if (drive == 0x80 || drive == 0x81)
+    // До 10 дисков: IDE, общая папка, USB и семь целей SCSI.
+    if (drive >= 0x80 && drive <= 0x89)
     {
-        PcDisk* d = &m.hdd[drive - 0x80];
+        PcDisk* d = BiosHdd(drive - 0x80);
 
-        exists = d->IsOpen();
+        exists = d != nullptr;
 
-        return exists ? d : nullptr;
+        return d;
     }
 
     return nullptr;
+}
+
+
+PcDisk* PcBios::BiosHdd(int n)
+{
+    bool usb = m.usbDisk.IsOpen();
+    if (m.scsi.enabled)
+    {
+        PcDisk* disks[10] = {};
+        int count = 0;
+        if (usb && usbFirst) disks[count++] = &m.usbDisk;
+        for (PcDisk& disk : m.hdd) if (disk.IsOpen()) disks[count++] = &disk;
+        if (usb && !usbFirst) disks[count++] = &m.usbDisk;
+        for (PcDisk& disk : m.scsiDisks) if (disk.IsOpen()) disks[count++] = &disk;
+        return n >= 0 && n < count ? disks[n] : nullptr;
+    }
+
+    // как раньше: C: — 80h, общая папка — 81h; флешка — следующий свободный номер
+    PcDisk* list[10] = { &m.hdd[0], &m.hdd[1], nullptr };
+    int count = 2;
+
+    if (usb && usbFirst)
+    {
+        // загрузка с флешки: она 80h, остальные открытые диски — следом
+        list[0] = &m.usbDisk;
+        count = 1;
+
+        for (PcDisk& d : m.hdd)
+        {
+            if (d.IsOpen())
+            {
+                list[count++] = &d;
+            }
+        }
+    }
+    else if (usb)
+    {
+        list[m.hdd[1].IsOpen() ? 2 : 1] = &m.usbDisk;
+        count = 3;
+    }
+
+    if (!usb && !m.hdd[0].IsOpen() && !m.hdd[1].IsOpen()) count = 0;
+    if (n < 0 || n >= count || !list[n] || !list[n]->IsOpen())
+    {
+        return nullptr;
+    }
+
+    return list[n];
 }
 
 
@@ -1850,6 +1952,22 @@ void PcBios::CopyToGuest(uint32_t linear, const uint8_t* data, size_t bytes)
 bool PcBios::TransferSectors(PcDisk* disk, uint64_t lba, uint32_t count, uint32_t linear, bool write)
 {
     PcCpu& c = Cpu();
+
+    // Один запрос INT 13h читает до 64 КиБ за операцию с образом. При ошибке
+    // дочитываем посекторно, как прежде, до первого недоступного сектора.
+    if (!write && count > 1)
+    {
+        std::vector<uint8_t> batch(std::min(count, 128u) * 512u);
+        while (count > 1)
+        {
+            uint32_t n = std::min(count, 128u);
+            if (!disk->Read(lba, n, batch.data())) break;
+            CopyToGuest(linear, batch.data(), n * 512u);
+            count -= n;
+            lba += n;
+            linear += n * 512u;
+        }
+    }
 
     uint8_t buffer[512];
 
@@ -1931,7 +2049,7 @@ void PcBios::DiskExtended(PcDisk* disk, uint8_t drive, uint8_t function)
         return;
     }
 
-    if (lba + count > disk->sectors)
+    if (lba > disk->sectors || count > disk->sectors - lba)
     {
         c.WriteLin16(packet + 2, 0);
         DiskResult(drive, 0x04);
@@ -1999,18 +2117,30 @@ void PcBios::CdDisk()
             linear = c.ReadLin32(packet + 16);
         }
 
-        std::vector<uint8_t> block(2048);
+        std::vector<uint8_t> block(std::min<uint32_t>(count, 32) * 2048u);
 
-        for (uint32_t i = 0; i < count; i++)
+        for (uint32_t i = 0; i < count; )
         {
-            if (!m.cdrom.Read(lba + i, 1, block.data()))
+            uint32_t n = std::min<uint32_t>(count - i, 32);
+            if (lba >= m.cdrom.sectors || i >= m.cdrom.sectors - lba)
             {
                 c.WriteLin16(packet + 2, (uint16_t)i);
                 DiskResult(CdDrive, 0x04);
                 return;
             }
-
-            CopyToGuest(linear + i * 2048, block.data(), 2048);
+            n = (uint32_t)std::min<uint64_t>(n, m.cdrom.sectors - lba - i);
+            if (!m.cdrom.Read(lba + i, n, block.data()))
+            {
+                if (n == 1 || !m.cdrom.Read(lba + i, 1, block.data()))
+                {
+                    c.WriteLin16(packet + 2, (uint16_t)i);
+                    DiskResult(CdDrive, 0x04);
+                    return;
+                }
+                n = 1;
+            }
+            CopyToGuest(linear + i * 2048u, block.data(), n * 2048u);
+            i += n;
         }
 
         DiskResult(CdDrive, 0x00);
@@ -2267,7 +2397,7 @@ void PcBios::Disk()
         }
         else
         {
-            AH = 0x01;  // дисковод без сигнала смены носителя
+            AH = 0x02;  // дисковод с линией смены носителя: гость сможет увидеть смену дискеты на ходу
         }
 
         SetCarry(false);
@@ -2275,7 +2405,19 @@ void PcBios::Disk()
     }
 
     case 0x16:      // смена носителя
-        AH = 0x00;
+        if (!exists || !disk)
+        {
+            AH = 0x06;  // линия есть, состояние неизвестно (дискеты нет)
+        }
+        else if (disk->changed)
+        {
+            disk->changed = false;
+            AH = 0x01;  // носитель сменили — гость перечитает дискету
+        }
+        else
+        {
+            AH = 0x00;
+        }
         SetCarry(false);
         return;
 
@@ -3680,6 +3822,8 @@ namespace
         // экраны телефонов (20:9)
         { 0x175, 2400, 1080, 32 },
         { 0x176, 3200, 1440, 32 },
+        { 0x177, 3392, 2400, 16 },
+        { 0x178, 3392, 2400, 32 },
 
         // своё разрешение (vm.cfg guiWidth + guiHeight): задаёт PcBiosSetCustomMode
         { 0x17E, 0, 0, 16 },
@@ -3702,9 +3846,8 @@ void PcBiosSetCustomMode(int width, int height)
     {
         if (mode.number == 0x17E || mode.number == 0x17F)
         {
-            // ширина кратна 8 (строки выровнены), не больше 3840x2160
-            mode.width = std::clamp(width & ~7, 0, 3840);
-            mode.height = std::clamp(height, 0, 2160);
+            mode.width = std::clamp(width & ~7, 0, PcMaxFrameWidth);
+            mode.height = std::clamp(height, 0, PcMaxFrameHeight);
         }
     }
 }
@@ -3789,7 +3932,7 @@ static void BuildVbeRom(uint8_t* video, uint32_t vramBytes, uint16_t int10)
         if (mode.bpp == 16) std::memcpy(video + info + 31, masks16, 8);
         if (mode.bpp == 32) std::memcpy(video + info + 31, masks32, 8);
 
-        put32(info + 40, PcMachine::LfbBase);
+        put32(info + 40, PcFramebufferBase(vramBytes));
         put16(info + 50, (uint16_t)pitch);
 
         n++;
@@ -3935,7 +4078,7 @@ void PcBios::Vesa()
     PcCpu& c = Cpu();
 
     uint8_t function = AL;
-    uint32_t vramBytes = (uint32_t)m.vram.size();
+    uint32_t vramBytes = m.pci.vramBytes;
 
     auto fits = [&](const VbeMode& mode)
     {
@@ -4084,7 +4227,7 @@ void PcBios::Vesa()
             }
         }
 
-        c.WriteLin32(dest + 40, PcMachine::LfbBase);
+        c.WriteLin32(dest + 40, m.lfb);
         c.WriteLin16(dest + 50, (uint16_t)pitch);
         c.WriteLin8(dest + 52, 0);
         c.WriteLin8(dest + 53, 0);
@@ -4506,7 +4649,13 @@ bool PcBios::BootCode(const std::string& device, std::vector<uint8_t>& code)
 
     if (device == "hdd")
     {
-        return m.hdd[0].IsOpen() && m.hdd[0].Read(0, 1, code.data()) && code[510] == 0x55 && code[511] == 0xAA;
+        PcDisk* disk = BiosHdd(0);
+        return disk && disk->Read(0, 1, code.data()) && code[510] == 0x55 && code[511] == 0xAA;
+    }
+
+    if (device == "usb")
+    {
+        return m.usbDisk.IsOpen() && m.usbDisk.Read(0, 1, code.data()) && code[510] == 0x55 && code[511] == 0xAA;
     }
 
     PcCdrom& cd = m.cdrom;
@@ -4574,7 +4723,7 @@ bool PcBios::Trusted(const std::string& device)
         return true;
     }
 
-    secureViolation = device == "hdd" ? "hard disk C:" : (device == "cd" ? "CD/DVD" : "floppy A:");
+    secureViolation = device == "hdd" ? "hard disk C:" : device == "usb" ? "USB flash drive" : (device == "cd" ? "CD/DVD" : "floppy A:");
 
     Print("Secure Boot: the boot loader on " + secureViolation + " is not enrolled\r\n", 0x0C);
 
@@ -4590,6 +4739,12 @@ void PcBios::PciBios()
 {
     PcCpu& c = Cpu();
     PcPci& pci = m.pci;
+    if (!pci.enabled)
+    {
+        AH = 0x81;
+        SetCarry(true);
+        return;
+    }
 
     int bus = c.Reg8(7);
     int devfn = c.Reg8(3);

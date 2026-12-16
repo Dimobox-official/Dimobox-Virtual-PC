@@ -196,6 +196,35 @@ public:
         }
     }
 
+    // при загрузке: следующая метка раздела равна tag? (ничего не читает; для разделов, которых может не быть)
+    bool PeekTag(uint32_t tag)
+    {
+        uint32_t v = 0;
+
+        if (saving || !ok || Left() < sizeof(v))
+        {
+            return false;
+        }
+
+        if (file)
+        {
+            size_t got = std::fread(&v, 1, sizeof(v), file);
+
+            std::fseek(file, -(long)got, SEEK_CUR);
+
+            if (got != sizeof(v))
+            {
+                v = 0;
+            }
+        }
+        else
+        {
+            std::memcpy(&v, data.data() + pos, sizeof(v));
+        }
+
+        return v == tag;
+    }
+
     // память страницами по 4 КБ: нулевые не пишутся
     void Memory(uint8_t* p, uint64_t size);
 };

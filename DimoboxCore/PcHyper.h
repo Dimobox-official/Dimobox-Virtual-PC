@@ -1,6 +1,7 @@
 #pragma once
 
 #include <unordered_map>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -26,7 +27,8 @@ public:
     // тесты эмулятора: не включать гипервизор (DIMOBOX_TEST_HV=1 — включать, для отладки этого режима)
     static inline bool forceOff = false;
 
-    explicit PcHyper(PcMachine& machine);
+    // index — номер процессора гостя (SMP); у процессоров 1.. bsp — гипервизор процессора 0 (его раздел)
+    explicit PcHyper(PcMachine& machine, int index = 0, PcHyper* bsp = nullptr);
 
     ~PcHyper();
 
@@ -55,6 +57,12 @@ public:
     // выходы по портам и по адресам MMIO (страницы) — отладка
     uint32_t ports[65536] = {};
     uint64_t mmioExits = 0;
+    uint64_t fastMmio = 0;      // из них разобрано быстрым путём (без эмулятора WHPX)
+    uint64_t runNs = 0, outsideNs = 0;              // отладка: время в RunVirtualProcessor и между вызовами
+    std::chrono::steady_clock::time_point lastRunEnd{};
+    uint64_t outsideByReason[16] = {};              // отладка: время вне гостя после выхода данной причины
+    uint32_t lastSlot = 0;
+    std::unordered_map<uint16_t, uint64_t> portNs;  // отладка: время обработки обычных IN/OUT по портам
     uint64_t lastMmio = 0;
 
     // исключения гостя, пойманные выходом (кроме ловушек BIOS): число, последний RIP и байты
@@ -67,9 +75,13 @@ public:
 
     // прервать выполнение гостя прямо сейчас (из другого потока): устройство хочет доставить прерывание без задержки
     void Kick();
+
+    // отладка: процессор стоит на HLT (ждёт прерывания)
+    bool Halted() const;
     std::unordered_map<uint64_t, uint32_t> ripSamples;     // отладка: где гость на выходах по таймеру (страница RIP -> раз)
     uint64_t windowExits = 0, prioArmed = 0;    // отладка: выходы окна прерывания, сколько раз ждали снижения CR8
     uint64_t lastExits[8] = {};                 // отладка: причины выходов
+    uint64_t reasonCount[16] = {};              // отладка: число выходов по причинам (индекс — ExitReasonSlot)
     uint32_t trail[32] = {};                    // отладка: след (причина выхода << 16 | CR8 << 8 | класс запроса)
     uint32_t trailAt = 0;
     uint32_t lastExitReason = 0;

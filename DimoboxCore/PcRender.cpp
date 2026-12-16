@@ -5,7 +5,12 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(__AARCH64EB__)
+#include <arm_neon.h>
+#endif
 
 
 // Рисование экрана машины (текст, VGA, VESA) в буфер ARGB — общее для Windows и Android
@@ -52,6 +57,50 @@ namespace
         }();
 
         return palette;
+    }
+
+    template<bool rgb565>
+    void RenderRgb16Row(const uint8_t* src, uint32_t* out, int width)
+    {
+        int x = 0;
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(__AARCH64EB__)
+        // По 8 пикселей без зависимых чтений из таблицы на 256 КиБ. Коэффициенты
+        // дают точно прежнее целочисленное деление и не переполняют uint16_t.
+        constexpr unsigned scale5 = 2106, scale6 = 1036, bias6 = 12;
+        static_assert([] {
+            for (unsigned i = 0; i < 32; ++i)
+                if ((i * scale5 >> 8) != i * 255 / 31) return false;
+            for (unsigned i = 0; i < 64; ++i)
+                if (((i * scale6 + bias6) >> 8) != i * 255 / 63) return false;
+            return 31 * scale5 <= 65535 && 63 * scale6 + bias6 <= 65535;
+        }());
+        static const bool neon = std::getenv("DIMOBOX_NORGB16NEON") == nullptr;
+        if (neon)
+        {
+            const uint16x8_t mask5 = vdupq_n_u16(31);
+            for (; x + 8 <= width; x += 8)
+            {
+                const uint16x8_t p = vreinterpretq_u16_u8(vld1q_u8(src + 2 * x));
+                const uint16x8_t b = vandq_u16(p, mask5);
+                const uint16x8_t g = vandq_u16(vshrq_n_u16(p, 5), vdupq_n_u16(rgb565 ? 63 : 31));
+                const uint16x8_t r = rgb565 ? vshrq_n_u16(p, 11) : vandq_u16(vshrq_n_u16(p, 10), mask5);
+                uint8x8x4_t bgra;
+                bgra.val[0] = vshrn_n_u16(vmulq_n_u16(b, scale5), 8);
+                bgra.val[1] = vshrn_n_u16(rgb565 ? vmlaq_n_u16(vdupq_n_u16(bias6), g, scale6)
+                                                  : vmulq_n_u16(g, scale5), 8);
+                bgra.val[2] = vshrn_n_u16(vmulq_n_u16(r, scale5), 8);
+                bgra.val[3] = vdup_n_u8(0xFF);
+                vst4_u8(reinterpret_cast<uint8_t*>(out + x), bgra);
+            }
+        }
+#endif
+        if (x == width) return;
+        const auto& palette = rgb565 ? Rgb565Palette() : Rgb555Palette();
+        for (; x < width; ++x)
+        {
+            uint32_t p = (uint32_t)src[x * 2] | ((uint32_t)src[x * 2 + 1] << 8);
+            out[x] = palette[p];
+        }
     }
 
     uint32_t DacColor(const PcVga& vga, int index)
@@ -133,7 +182,8 @@ void RenderPcScreen(
     // VESA: кадр прямо из видеопамяти
     if (vga.vbe.enabled)
     {
-        const PcVga::Vbe& vbe = vga.vbe;
+        // Границы строки и декодер пикселей должны использовать один и тот же bpp.
+        const PcVga::Vbe vbe = vga.vbe;
 
         width = std::clamp(vbe.width, 1, PcMaxFrameWidth);
         height = std::clamp(vbe.height, 1, PcMaxFrameHeight);
@@ -179,28 +229,12 @@ void RenderPcScreen(
                 break;
 
             case 15:
-            {
-                const auto& palette555 = Rgb555Palette();
-
-                for (int x = 0; x < width; x++)
-                {
-                    uint32_t p = (uint32_t)src[x * 2] | ((uint32_t)src[x * 2 + 1] << 8);
-                    out[x] = palette555[p];
-                }
+                RenderRgb16Row<false>(src, out, width);
                 break;
-            }
 
             case 16:
-            {
-                const auto& palette565 = Rgb565Palette();
-
-                for (int x = 0; x < width; x++)
-                {
-                    uint32_t p = (uint32_t)src[x * 2] | ((uint32_t)src[x * 2 + 1] << 8);
-                    out[x] = palette565[p];
-                }
+                RenderRgb16Row<true>(src, out, width);
                 break;
-            }
 
             case 24:
                 for (int x = 0; x < width; x++)
@@ -235,6 +269,11 @@ void RenderPcScreen(
         if (machine.vmsvga.enabled)
         {
             machine.vmsvga.DrawCursor(pixels, width, height);
+        }
+
+        if (machine.dgpu.enabled)
+        {
+            machine.dgpu.DrawCursor(pixels, width, height);
         }
 
         return;
@@ -481,6 +520,56 @@ void RenderPcScreen(
                 {
                     line[x] = (bits & (0x80 >> x)) ? fg : bg;
                 }
+            }
+        }
+    }
+
+    // Setup BIOS: указатель мыши — пиксельная стрелка «Windows Black» (XP): чёрная заливка, белый контур в точку
+    int pointerX, pointerY;
+
+    if (machine.bios.SetupPointer(pointerX, pointerY))
+    {
+        static const char* const arrow[19] =
+        {
+            "1           ",
+            "11          ",
+            "121         ",
+            "1221        ",
+            "12221       ",
+            "122221      ",
+            "1222221     ",
+            "12222221    ",
+            "122222221   ",
+            "1222222221  ",
+            "12222222221 ",
+            "122222111111",
+            "1221221     ",
+            "121 1221    ",
+            "11  1221    ",
+            "1    1221   ",
+            "     1221   ",
+            "      1221  ",
+            "       11   ",
+        };
+
+        // координаты мыши — в точках 640x400, экран может быть другим (25/43/50 строк)
+        int px0 = pointerX * width / 640;
+        int py0 = pointerY * height / 400;
+
+        for (int row = 0; row < 19; row++)
+        {
+            for (int col = 0; col < 12; col++)
+            {
+                char p = arrow[row][col];
+                int px = px0 + col;
+                int py = py0 + row;
+
+                if (p == ' ' || px >= width || py >= height)
+                {
+                    continue;
+                }
+
+                pixels[(size_t)py * width + px] = p == '1' ? 0xFFFFFFFF : 0xFF000000;
             }
         }
     }

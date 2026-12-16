@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include <string>
+#include <array>
 
 
 // Настройки виртуальной машины. Хранятся в папке ВМ:
@@ -45,7 +46,8 @@ struct VmConfig
     std::string nic2;
 
     // PC: видеокарта — "std" (Bochs VBE), "cirrus" (Cirrus Logic GD5446: драйверы Windows 95/98/ME/2000/XP)
-    // или "virtio" (VGA + virtio-gpu: Linux, современные системы)
+    // или "virtio" (VGA + virtio-gpu: Linux, современные системы), "vmsvga"/"vmsvga3d"/"vboxsvga" (VMware SVGA II),
+    // "dimobox" (своя видеокарта Dimobox GPU: VGA + кольцо команд 2D, позже 3D)
     std::string vga = "std";
 
     // PC: первое загрузочное устройство — "floppy", "hdd" или "cd"
@@ -67,6 +69,13 @@ struct VmConfig
     // PC: режим контроллера дисков "ide" или "ahci"
     std::string sataMode = "ide";
 
+    // Машина ISA: без PCI, ACPI и современных PCI-устройств; IDE, VGA, SB16 и NE2000 остаются.
+    bool isaOnly = false;
+
+    bool scsi = false;
+    std::array<std::string, 7> scsiImages;
+    std::array<bool, 7> scsiCd{};
+
     // PC: сторонний образ BIOS (.rom/.bin 64/128/256 КБ), пусто — встроенный
     std::string biosRom;
 
@@ -74,6 +83,9 @@ struct VmConfig
     bool showLogo = true;
     unsigned int logoMs = 2000;
     bool numLock = true;
+
+    // PC: строки CRT поверх экрана гостя (эффект старого монитора)
+    bool crt = false;
 
     // PC: CPUID сообщает SSE/SSE2 (экспериментально); своя картинка логотипа (.bmp)
     bool sse = true;
@@ -83,6 +95,7 @@ struct VmConfig
 
     // экстремальная скорость: реже опрос устройств, кадр 30 Гц, JIT всегда включён
     bool turbo = false;
+    bool fastMode = false;
 
     // звуковая карта AC'97 (Windows XP — драйвер встроен)
     bool ac97 = true;
@@ -93,6 +106,7 @@ struct VmConfig
 
     // PC: таблицы ACPI и APIC (Windows Vista и новее без них не запускаются)
     bool acpi = true;
+    bool hpetEnabled = true, tscEnabled = true, multiThread = true;
 
     // PC: процессор x86-64
     bool x64 = true;
@@ -103,6 +117,9 @@ struct VmConfig
 
     // PC: предел нагрузки процессора хоста, % (как «Execution Cap» VirtualBox): 25..100
     unsigned int cpuLimit = 100;
+
+    // число процессоров гостя (1 или 2; 2 — SMP, каждый процессор в своём потоке хоста)
+    unsigned int cpus = 1;
 
     // PC: прошивка "bios" | "rom" (biosRom) | "uefi" (uefiImage — образ OVMF .fd)
     std::string firmware = "bios";
@@ -116,7 +133,19 @@ struct VmConfig
 
     // Intel HD Audio (Windows Vista/7/8/10, Linux)
     bool hda = true;
+
+    // USB 2.0 EHCI для проброса устройств (по умолчанию включён)
+    bool usb = true;
+
+    // USB-сенсорный экран и акселерометр при запуске (включаются и на ходу)
+    bool touch = false;
+    bool modem = false;
     bool network = true;
+    std::string networkMode = "user";
+    std::string dnsServer;
+    std::string hostForward;
+    std::string forwardBind = "127.0.0.1";
+    std::string tapAdapter;
     std::string logoImage;
 
     // PC: разрешение графической оболочки и текстовый режим Dimobox Core ("80x25", "132x50"...)

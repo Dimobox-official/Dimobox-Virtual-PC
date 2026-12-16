@@ -1,0 +1,16 @@
+[PASS] Dimobox GPU 3D: ring SVGA3D surface/DMA/clear/triangle/present, frame matches
+[PASS] Dimobox GPU 3D: PRESENT clips a negative destination
+[PASS] Dimobox GPU 3D: vs_2_0 triangle clockwise with back-face culling stays visible
+[PASS] Dimobox GPU 3D: TEXCOORD4 and negative wrap on 3x1 texture
+[PASS] Dimobox GPU 3D: mirror at negative U
+[PASS] Dimobox GPU 3D: bilinear filtering across wrap seam
+[PASS] Dimobox GPU 3D: second stage adds COLOR1 without SPECULARENABLE
+[PASS] Dimobox GPU 3D: masked write preserves red and blue
+PC tests: 261 passed, 0 failed
+Machine settings tests: 0 failed
+Network settings tests: 0 failed
+CPU fuzz 64: 116684 runs, 0 mismatches
+JIT random test: 3000 programs, 0 mismatches
+JIT 64 random test: 3000 programs, 0 mismatches
+JIT 16 random test: 3000 programs, 0 mismatches
+JIT random test (compat mode): 3000 programs, 0 mismatches

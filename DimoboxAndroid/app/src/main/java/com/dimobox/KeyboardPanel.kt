@@ -59,8 +59,8 @@ class KeyboardPanel(ctx: Context, private val input: InputView) : LinearLayout(c
     private var page = 0
     private val sticky = HashMap<Int, TextView>()
 
-    // второй язык подписей — по языку телефона; клавиши шлют те же скан-коды, раскладку переключает гость (Alt+Shift)
-    private val second: Map<String, String> = SecondLayout.forLanguage(Locale.getDefault().language)
+    // Язык выбирается независимо от Android; раскладку по скан-кодам применяет сама гостевая ОС.
+    private val second = SecondLayout.selected(Global.keyboardLanguage(ctx), Locale.getDefault().language)
     private var secondOn = false
 
     // размер и режим (как у Gboard): масштаб клавиш, плавающая — ширина в долях экрана и место; сохраняется
@@ -77,8 +77,7 @@ class KeyboardPanel(ctx: Context, private val input: InputView) : LinearLayout(c
             listOf("Tab", "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "[", "]", "\\"),
             listOf("Caps", "A", "S", "D", "F", "G", "H", "J", "K", "L", ";", "'", "Enter"),
             listOf("Shift", "Z", "X", "C", "V", "B", "N", "M", ",", ".", "/", "↑", "RShift"),
-            if (second.isEmpty()) listOf("Ctrl", "Win", "Alt", "Fn", "Space", "RAlt", "←", "↓", "→", "Hide")
-            else listOf("Ctrl", "Win", "Alt", "Lang", "Fn", "Space", "RAlt", "←", "↓", "→", "Hide"),
+            listOf("Ctrl", "Win", "Alt", "Lang", "Fn", "Space", "RAlt", "←", "↓", "→", "Hide"),
         ),
         listOf(
             listOf("Esc", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"),
@@ -192,8 +191,9 @@ class KeyboardPanel(ctx: Context, private val input: InputView) : LinearLayout(c
     }
 
     private fun build() {
+        val focusKey = findFocus()?.tag
+        releaseSticky()
         removeAllViews()
-        sticky.clear()
         addView(toolbar())
         val gap = (2 * dp * scale.coerceAtMost(1f)).toInt().coerceAtLeast(1)
         for (row in pages[page]) {
@@ -203,6 +203,27 @@ class KeyboardPanel(ctx: Context, private val input: InputView) : LinearLayout(c
             })
             addView(line)
         }
+        if (focusKey != null) {
+            val name = if (focusKey == "Fn") "ABC" else if (focusKey == "ABC") "Fn" else focusKey
+            findViewWithTag<View>(name)?.requestFocus()
+        }
+    }
+
+    fun open() {
+        visibility = View.VISIBLE
+        bringToFront()
+        if (context.onTelevision()) findViewWithTag<View>("Enter")?.requestFocus()
+    }
+
+    fun close() {
+        releaseSticky()
+        visibility = View.GONE
+        input.requestFocus()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) releaseSticky()
     }
 
     private fun background(pressed: Boolean, modifier: Boolean) = GradientDrawable().apply {
@@ -216,49 +237,59 @@ class KeyboardPanel(ctx: Context, private val input: InputView) : LinearLayout(c
         val modifierCodes = mapOf("Shift" to KeyMap.LSHIFT, "RShift" to 0x36, "Ctrl" to KeyMap.LCTRL, "Alt" to KeyMap.LALT, "Win" to KeyMap.LWIN)
         val isModifier = name in modifierCodes
         val view = TextView(context).apply {
+            tag = name
+            isFocusable = context.onTelevision()
             text = label(name)
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             textSize = (if (label(name).length > 4) 10f else 14f) * scale.coerceIn(0.7f, 1.3f)
             background = background(false, isModifier)
         }
+        val modifierCode = modifierCodes[name]
+        val regularCode = if (isModifier) null else PcKeys.code(name)
+        fun press() {
+            view.background = background(true, isModifier)
+            when {
+                name == "Fn" || name == "ABC" -> { page = 1 - page; post { build() } }
+                name == "Hide" -> close()
+                name == "Lang" -> {
+                    releaseSticky()
+                    secondOn = !secondOn
+                    input.russianLayout = secondOn && second["#"] == "RU"
+                    input.sendKey(KeyMap.LALT, true); input.sendKey(KeyMap.LSHIFT, true)
+                    input.sendKey(KeyMap.LSHIFT, false); input.sendKey(KeyMap.LALT, false)
+                    post { build() }
+                }
+                name == "CAD" -> {
+                    releaseSticky()
+                    val del = PcKeys.code("Del")!!
+                    input.sendKey(KeyMap.LCTRL, true); input.sendKey(KeyMap.LALT, true)
+                    input.sendKey(del, true); input.sendKey(del, false)
+                    input.sendKey(KeyMap.LALT, false); input.sendKey(KeyMap.LCTRL, false)
+                }
+                modifierCode != null -> {
+                    if (sticky.remove(modifierCode) != null) input.sendKey(modifierCode, false)
+                    else { input.sendKey(modifierCode, true); sticky[modifierCode] = view }
+                }
+                regularCode != null -> input.sendKey(regularCode, true)
+            }
+        }
+        fun release() {
+            view.background = background(view.isFocused || modifierCode != null && sticky.containsKey(modifierCode), isModifier)
+            if (regularCode != null) {
+                input.sendKey(regularCode, false)
+                releaseSticky()
+            }
+        }
+        view.setOnFocusChangeListener { v, focused ->
+            v.background = background(focused || modifierCode != null && sticky.containsKey(modifierCode), isModifier)
+        }
+        // Пульт ТВ и службы доступности вызывают click, касание сохраняет длительность нажатия.
+        view.setOnClickListener { press(); release() }
         view.setOnTouchListener { v, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    v.background = background(true, isModifier)
-                    v.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
-                    when {
-                        name == "Fn" || name == "ABC" -> { page = 1 - page; post { build() } }
-                        name == "Hide" -> visibility = View.GONE
-                        name == "Lang" -> {
-                            // сменить подписи и раскладку гостя (Alt+Shift — по умолчанию в Windows)
-                            secondOn = !secondOn
-                            input.sendKey(KeyMap.LALT, true); input.sendKey(KeyMap.LSHIFT, true)
-                            input.sendKey(KeyMap.LSHIFT, false); input.sendKey(KeyMap.LALT, false)
-                            post { build() }
-                        }
-                        name == "CAD" -> {
-                            val del = PcKeys.code("Del")!!
-                            input.sendKey(KeyMap.LCTRL, true); input.sendKey(KeyMap.LALT, true)
-                            input.sendKey(del, true); input.sendKey(del, false)
-                            input.sendKey(KeyMap.LALT, false); input.sendKey(KeyMap.LCTRL, false)
-                        }
-                        isModifier -> {
-                            val code = modifierCodes[name]!!
-                            if (sticky.containsKey(code)) { input.sendKey(code, false); sticky.remove(code) }
-                            else { input.sendKey(code, true); sticky[code] = view }
-                        }
-                        else -> PcKeys.code(name)?.let { input.sendKey(it, true) }
-                    }
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    val code = modifierCodes[name]
-                    v.background = background(code != null && sticky.containsKey(code), isModifier)
-                    if (!isModifier && name !in listOf("Fn", "ABC", "Hide", "CAD", "Lang")) {
-                        PcKeys.code(name)?.let { input.sendKey(it, false) }
-                        releaseSticky()
-                    }
-                }
+                MotionEvent.ACTION_DOWN -> { v.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP); press() }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> release()
             }
             true
         }
@@ -269,7 +300,7 @@ class KeyboardPanel(ctx: Context, private val input: InputView) : LinearLayout(c
     private fun releaseSticky() {
         for ((code, v) in sticky) {
             input.sendKey(code, false)
-            v.background = background(false, true)
+            v.background = background(v.isFocused, true)
         }
         sticky.clear()
     }
@@ -277,6 +308,9 @@ class KeyboardPanel(ctx: Context, private val input: InputView) : LinearLayout(c
 
 // подписи второго языка на клавишах ПК (раскладки Windows); "#" — название на кнопке переключения
 object SecondLayout {
+    val languages = listOf("", "ru", "uk", "de", "fr", "es", "pt", "tr", "pl")
+    fun selected(language: String, host: String) = forLanguage(language.ifEmpty { host }).ifEmpty { ru }
+
     private val ru = mapOf("#" to "RU", "`" to "Ё", "Q" to "Й", "W" to "Ц", "E" to "У", "R" to "К", "T" to "Е", "Y" to "Н", "U" to "Г",
         "I" to "Ш", "O" to "Щ", "P" to "З", "[" to "Х", "]" to "Ъ", "A" to "Ф", "S" to "Ы", "D" to "В", "F" to "А", "G" to "П",
         "H" to "Р", "J" to "О", "K" to "Л", "L" to "Д", ";" to "Ж", "'" to "Э", "Z" to "Я", "X" to "Ч", "C" to "С", "V" to "М",

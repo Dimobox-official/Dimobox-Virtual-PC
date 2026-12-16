@@ -293,7 +293,7 @@ uint64_t PcCpu::Walk4(uint64_t lin, bool write, bool user, uint8_t& perm)
 
             if (updated != lo)
             {
-                PhysWrite32(address, updated);
+                PteUpdate(address, lo, updated);
             }
 
             dirty = (updated & 0x40) != 0;
@@ -307,7 +307,7 @@ uint64_t PcCpu::Walk4(uint64_t lin, bool write, bool user, uint8_t& perm)
 
         if (!(lo & 0x20))
         {
-            PhysWrite32(address, lo | 0x20);
+            PteUpdate(address, lo, lo | 0x20);
         }
 
         table = e & 0x000FFFFFFFFFF000ull;
@@ -464,12 +464,23 @@ void PcCpu::Cache64(uint64_t lin, uint64_t phys, bool write)
             {
                 return;
             }
+
+            if ((off >> 12) < jitForeign.size() && jitForeign[off >> 12])
+            {
+                return;
+            }
         }
     }
     else if (m.IsFast((uint32_t)page) && m.IsFast((uint32_t)page + 0xFFF))
     {
         // страница с переведённым кодом: запись — медленным путём (сброс блоков JIT)
         if (write && (page >> 12) < jitCode.size() && blocksWrite(jitCode[page >> 12]))
+        {
+            return;
+        }
+
+        // SMP: блоки другого процессора
+        if (write && (page >> 12) < jitForeign.size() && jitForeign[page >> 12])
         {
             return;
         }
@@ -507,6 +518,8 @@ uint64_t PcCpu::ReadPhys64Slow(uint64_t lin, bool write)
 
 uint8_t PcCpu::Lin8(uint64_t lin)
 {
+    if (lockTx) return (uint8_t)LockRead(lin, 1, true);
+
     if (uint8_t* p = Host64(read64, lin)) return *p;
 
     return PhysRead8(ReadPhys64Slow(lin, false));
@@ -514,6 +527,8 @@ uint8_t PcCpu::Lin8(uint64_t lin)
 
 uint16_t PcCpu::Lin16(uint64_t lin)
 {
+    if (lockTx) return (uint16_t)LockRead(lin, 2, true);
+
     if ((lin & 0xFFF) <= 0xFFE)
     {
         if (uint8_t* p = Host64(read64, lin)) { uint16_t v; std::memcpy(&v, p, 2); return v; }
@@ -526,6 +541,8 @@ uint16_t PcCpu::Lin16(uint64_t lin)
 
 uint32_t PcCpu::Lin32(uint64_t lin)
 {
+    if (lockTx) return (uint32_t)LockRead(lin, 4, true);
+
     if ((lin & 0xFFF) <= 0xFFC)
     {
         if (uint8_t* p = Host64(read64, lin)) { uint32_t v; std::memcpy(&v, p, 4); return v; }
@@ -538,6 +555,8 @@ uint32_t PcCpu::Lin32(uint64_t lin)
 
 uint64_t PcCpu::Lin64(uint64_t lin)
 {
+    if (lockTx) return (uint64_t)LockRead(lin, 8, true);
+
     if ((lin & 0xFFF) <= 0xFF8)
     {
         if (uint8_t* p = Host64(read64, lin)) { uint64_t v; std::memcpy(&v, p, 8); return v; }
@@ -548,6 +567,8 @@ uint64_t PcCpu::Lin64(uint64_t lin)
 
 void PcCpu::LinW8(uint64_t lin, uint8_t v)
 {
+    if (lockTx && LockWrite(lin, 1, v)) return;
+
     if (uint8_t* p = Host64(write64, lin)) { *p = v; return; }
 
     PhysWrite8(ReadPhys64Slow(lin, true), v);
@@ -555,6 +576,8 @@ void PcCpu::LinW8(uint64_t lin, uint8_t v)
 
 void PcCpu::LinW16(uint64_t lin, uint16_t v)
 {
+    if (lockTx && LockWrite(lin, 2, v)) return;
+
     if ((lin & 0xFFF) <= 0xFFE)
     {
         if (uint8_t* p = Host64(write64, lin)) { std::memcpy(p, &v, 2); return; }
@@ -570,6 +593,8 @@ void PcCpu::LinW16(uint64_t lin, uint16_t v)
 
 void PcCpu::LinW32(uint64_t lin, uint32_t v)
 {
+    if (lockTx && LockWrite(lin, 4, v)) return;
+
     if ((lin & 0xFFF) <= 0xFFC)
     {
         if (uint8_t* p = Host64(write64, lin)) { std::memcpy(p, &v, 4); return; }
@@ -585,6 +610,8 @@ void PcCpu::LinW32(uint64_t lin, uint32_t v)
 
 void PcCpu::LinW64(uint64_t lin, uint64_t v)
 {
+    if (lockTx && LockWrite(lin, 8, v)) return;
+
     if ((lin & 0xFFF) <= 0xFF8)
     {
         if (uint8_t* p = Host64(write64, lin)) { std::memcpy(p, &v, 8); return; }
@@ -679,6 +706,18 @@ uint8_t PcCpu::Fetch64()
 void PcCpu::InterruptLong(uint8_t vector, IntSource source, bool hasError, uint32_t error)
 {
     uint64_t idt = ((uint64_t)idtBaseHigh << 32) | idtBase;
+
+    // отладка: исключения кольца 3 (кроме #PF) в журнал — DIMOBOX_TRACE_UEXC=1 (поиск 0xc0000005 в процессах)
+    static const bool traceUexc = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_TRACE_UEXC"); bool r = v && v[0] == '1'; free(v); return r; }();
+    static int uexcCount = 0;
+
+    if (traceUexc && pcTrace && cpl == 3 && source == IntSource::Exception && vector != 14 && uexcCount < 400)
+    {
+        uexcCount++;
+        fprintf(pcTrace, "uexc v%u err %X cs %04X rip %016llX rsp %016llX cr2 %08X%08X\n", vector, hasError ? error : 0,
+            seg[CS].sel, (unsigned long long)Rip(), (unsigned long long)g[ESP], cr2High, cr2);
+        fflush(pcTrace);
+    }
 
     if ((uint32_t)vector * 16 + 15 > idtLimit)
     {
@@ -821,6 +860,28 @@ void PcCpu::InterruptLong(uint8_t vector, IntSource source, bool hasError, uint3
 // Декодер ModRM для общих частей (SSE, x87, MMX)
 // ============================================================
 
+// Операнд целиком на проверенной странице кода — одна загрузка вместо 2–8
+// вызовов Fetch64. При пересечении границы сохраняем порядок байтов и #PF/NX.
+template<class T>
+static inline T FetchImm64(PcCpu& cpu)
+{
+    const uint64_t ip = cpu.Rip();
+    const unsigned offset = (unsigned)(ip & 4095);
+    if ((ip & ~0xFFFull) == cpu.fetchLin64 && offset <= 4096 - sizeof(T))
+    {
+        T value;
+        std::memcpy(&value, cpu.fetchHost64 + offset, sizeof(value));
+        cpu.SetRip(ip + sizeof(value));
+        return value;
+    }
+    uint64_t value = 0;
+    for (size_t i = 0; i < sizeof(T); i++)
+    {
+        value |= uint64_t(cpu.Fetch64()) << (8 * i);
+    }
+    return (T)value;
+}
+
 void PcCpu::DecodeModRM64(ModRM& mr)
 {
     uint8_t b = Fetch64();
@@ -855,7 +916,7 @@ void PcCpu::DecodeModRM64(ModRM& mr)
 
         if ((base & 7) == 5 && mr.mod == 0)
         {
-            ea += (uint64_t)(int64_t)(int32_t)(Fetch64() | (Fetch64() << 8) | (Fetch64() << 16) | ((uint32_t)Fetch64() << 24));
+            ea += (uint64_t)(int64_t)(int32_t)FetchImm64<uint32_t>(*this);
         }
         else
         {
@@ -877,7 +938,7 @@ void PcCpu::DecodeModRM64(ModRM& mr)
     }
     else if (mr.mod == 2 || ripRelative)
     {
-        uint32_t d = Fetch64() | (Fetch64() << 8) | (Fetch64() << 16) | ((uint32_t)Fetch64() << 24);
+        uint32_t d = FetchImm64<uint32_t>(*this);
 
         ea += (uint64_t)(int64_t)(int32_t)d;
     }
@@ -924,6 +985,12 @@ void PcCpu::Execute64()
     segOverride = -1;
     rex = 0;
 
+    if (lockTx)
+    {
+        lockTx = false;
+        lockHost = nullptr;
+    }
+
     for (int n = 0; ; n++)
     {
         if (n > 14)
@@ -940,7 +1007,7 @@ void PcCpu::Execute64()
         case 0x26: case 0x2E: case 0x36: case 0x3E: rex = 0; continue;
         case 0x64: segOverride = FS; rex = 0; continue;
         case 0x65: segOverride = GS; rex = 0; continue;
-        case 0xF0: rex = 0; continue;
+        case 0xF0: rex = 0; lockTx = smp; continue;
         case 0xF2: case 0xF3: repeat = op; rex = 0; continue;
         default: break;
         }
@@ -955,6 +1022,44 @@ void PcCpu::Execute64()
     }
 
     bool W = (rex & 8) != 0;
+
+    // отладка SMP (DIMOBOX_LOCKSTAT=1): какие LOCK-команды выполняет интерпретатор — опкод, следующий байт, размер
+    if (lockTx)
+    {
+        static const bool lockStat = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_LOCKSTAT"); bool r = v != nullptr; free(v); return r; }();
+
+        if (lockStat)
+        {
+            static uint64_t counts[0x1200] = {};
+            static uint64_t total = 0;
+            int next = DebugByte64(Rip());
+            int key = (op << 4) | ((next >= 0 ? (next >> 3) & 7 : 0) << 1) | (W ? 1 : 0);
+
+            if (op == 0x0F && next >= 0)
+            {
+                key = 0x1000 + ((next & 0xFF) << 1) + (W ? 1 : 0);
+            }
+
+            counts[key]++;
+
+            if (++total % 500000 == 0)
+            {
+                std::printf("lockstat:");
+
+                for (int t = 0; t < 8; t++)
+                {
+                    int best = 0;
+
+                    for (int i = 1; i < 0x1200; i++) if (counts[i] > counts[best]) best = i;
+
+                    std::printf(" %04X=%llu", best, (unsigned long long)counts[best]);
+                    counts[best] = 0;
+                }
+
+                std::printf("\n");
+            }
+        }
+    }
 
     {
         static const bool stat = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_JITSTAT"); bool r = v && v[0] == '1'; free(v); return r; }();
@@ -1065,14 +1170,13 @@ void PcCpu::Execute64()
 
     auto fetch = [&](int bytes) -> uint64_t
     {
-        uint64_t v = 0;
-
-        for (int i = 0; i < bytes; i++)
+        switch (bytes)
         {
-            v |= (uint64_t)Fetch64() << (8 * i);
+        case 1: return Fetch64();
+        case 2: return FetchImm64<uint16_t>(*this);
+        case 4: return FetchImm64<uint32_t>(*this);
+        default: return FetchImm64<uint64_t>(*this);
         }
-
-        return v;
     };
 
     // непосредственное: до 32 бит со знаковым расширением (у MOV r64, imm64 — отдельно)
@@ -1400,6 +1504,7 @@ void PcCpu::Execute64()
     {
         int bits = op == 0x86 ? 8 : osz;
         Operand o = modrm(0);
+        lockTx = smp && !o.isReg;       // XCHG с памятью — всегда атомарный
         uint64_t a = rdOp(o, bits);
 
         wrOp(o, bits, getR(bits, o.reg));
@@ -1476,6 +1581,12 @@ void PcCpu::Execute64()
 
             setR(osz, EAX, getR(osz, 8));
             setR(osz, 8, a);
+        }
+        else if (smp && repeat == 0xF3 && (++pauseSpins & 15) == 0)
+        {
+            // PAUSE (цикл ожидания другого процессора): отдать ядро хоста — второй процессор мог остаться без него.
+            // Раз в 16 команд: sched_yield на каждую PAUSE стоил ~3% загрузки Win10 на телефоне
+            std::this_thread::yield();
         }
         return;     // NOP / PAUSE
 
@@ -1683,6 +1794,114 @@ void PcCpu::Execute64()
             g[ESP] = rsp;
 
             SetRip(seg[CS].code64 ? target : (uint32_t)target);
+
+            // отладка (DIMOBOX_TRACE_UEXC=1): ядро Windows x64 передаёт процессу исключение — KiUserExceptionDispatcher,
+            // CONTEXT по RSP, EXCEPTION_RECORD по RSP+0x4F0; журнал: код, адрес, параметры, байты кода, регистры
+            static const bool traceUexc = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_TRACE_UEXC"); bool r = v && v[0] == '1'; free(v); return r; }();
+
+            if (traceUexc && pcTrace && newCpl == 3 && seg[CS].code64)
+            {
+                auto peek32 = [this](uint64_t a) -> int64_t
+                {
+                    uint32_t v = 0;
+
+                    for (int i = 0; i < 4; i++)
+                    {
+                        int b = DebugByte64(a + i);
+
+                        if (b < 0) return -1;
+                        v |= (uint32_t)b << (i * 8);
+                    }
+
+                    return v;
+                };
+                auto peek64 = [&](uint64_t a) -> uint64_t
+                {
+                    int64_t lo = peek32(a), hi = peek32(a + 4);
+                    return (lo < 0 || hi < 0) ? ~0ull : ((uint64_t)hi << 32) | (uint64_t)lo;
+                };
+
+                uint64_t er = rsp + 0x4F0;
+                int64_t code = peek32(er);
+
+                if (code >= 0 && ((uint32_t)code & 0xF0000000u) == 0xC0000000u && peek64(er + 0x10) == peek64(rsp + 0xF8))
+                {
+                    static int count = 0;
+
+                    if (count++ < 200)
+                    {
+                        uint64_t addr = peek64(er + 0x10);
+
+                        fprintf(pcTrace, "uexc64 code %08X addr %016llX p0 %llX p1 %016llX cr3 %08X%08X\n  code:", (uint32_t)code,
+                            (unsigned long long)addr, (unsigned long long)peek64(er + 0x20), (unsigned long long)peek64(er + 0x28),
+                            cr3High, cr3);
+
+                        for (int i = 0; i < 16; i++)
+                        {
+                            int b = DebugByte64(addr + i);
+                            fprintf(pcTrace, b < 0 ? " --" : " %02X", b);
+                        }
+
+                        // CONTEXT x64: Rax 0x78 .. R15 0xF0 (по 8 байт), Rip 0xF8
+                        static const char* names[16] = { "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
+                            "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15" };
+
+                        fprintf(pcTrace, "\n ");
+
+                        for (int i = 0; i < 16; i++)
+                        {
+                            fprintf(pcTrace, " %s=%llX", names[i], (unsigned long long)peek64(rsp + 0x78 + i * 8));
+                        }
+
+                        fprintf(pcTrace, " mxcsr=%X\n  stack:", (uint32_t)peek32(rsp + 0x34));
+
+                        uint64_t urSp = peek64(rsp + 0x98);
+
+                        for (int i = 0; i < 48; i++)
+                        {
+                            fprintf(pcTrace, "%s%llX", i % 8 ? " " : "\n   ", (unsigned long long)peek64(urSp + i * 8));
+                        }
+
+                        fprintf(pcTrace, "\n");
+                        fflush(pcTrace);
+
+                        // первый раз — снимок образа модуля, где упало (заголовок MZ ищется вниз по 64 КБ), в uexc_<база>.bin
+                        if (count == 1)
+                        {
+                            uint64_t base = addr & ~0xFFFFull;
+
+                            for (int k = 0; k < 64 && peek32(base) >= 0 && (peek32(base) & 0xFFFF) != 0x5A4D; k++)
+                            {
+                                base -= 0x10000;
+                            }
+
+                            int64_t peOff = peek32(base + 0x3C);
+                            int64_t imageSize = peOff >= 0 ? peek32(base + peOff + 0x50) : -1;
+
+                            if (imageSize > 0 && imageSize < 0x4000000)
+                            {
+                                char name[64];
+                                snprintf(name, sizeof(name), "uexc_%llX.bin", (unsigned long long)base);
+
+                                FILE* f = nullptr;
+                                fopen_s(&f, name, "wb");
+
+                                if (f)
+                                {
+                                    for (int64_t i = 0; i < imageSize; i++)
+                                    {
+                                        int b = DebugByte64(base + i);
+                                        fputc(b < 0 ? 0 : b, f);
+                                    }
+
+                                    fclose(f);
+                                    fprintf(pcTrace, "  module %llX size %llX -> %s\n", (unsigned long long)base, (unsigned long long)imageSize, name);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         catch (...)
         {
@@ -2186,6 +2405,7 @@ void PcCpu::Execute64()
 
             if (b == 0xF9)          // RDTSCP
             {
+                if (!m.config.tscEnabled) UD();
                 uint64_t t = ReadTsc();
 
                 g[EAX] = (uint32_t)t;
@@ -2330,7 +2550,7 @@ void PcCpu::Execute64()
             case 2: g[regIndex] = ((uint64_t)cr2High << 32) | cr2; return;
             case 3: g[regIndex] = ((uint64_t)cr3High << 32) | cr3; return;
             case 4: g[regIndex] = cr4; return;
-            case 8: g[regIndex] = (m.lapic.Read(0x80) >> 4) & 15; return;
+            case 8: { PcMachine::DevLock lock(m); g[regIndex] = (lapic->Read(0x80) >> 4) & 15; return; }
             default: UD();
             }
         }
@@ -2364,12 +2584,13 @@ void PcCpu::Execute64()
         {
             // IRQL Windows x64 (KeRaiseIrql/KeLowerIrql — очень часто): блок JIT не прерываем; выйти из цепочки
             // нужно, только если TPR понижен и в IRR есть запрос — тогда прерывание может стать доступным
-            uint32_t old = m.lapic.Read(0x80);
+            PcMachine::DevLock lock(m);
+            uint32_t old = lapic->Read(0x80);
             uint32_t now = (uint32_t)(v & 15) << 4;
 
-            m.lapic.Write(0x80, now);
+            lapic->Write(0x80, now);
 
-            if (now < old && m.lapic.Requested())
+            if (now < old && lapic->Requested())
             {
                 JitRequestStop();
             }
@@ -2409,6 +2630,7 @@ void PcCpu::Execute64()
     case 0x30: requireCpl0(); WriteMsr((uint32_t)g[ECX], ((uint64_t)(uint32_t)g[EDX] << 32) | (uint32_t)g[EAX]); return;
 
     case 0x31:
+        if (!m.config.tscEnabled) UD();
         if ((cr4 & Cr4TSD) && cpl != 0) GP0();
         {
             uint64_t t = ReadTsc();
@@ -2679,6 +2901,54 @@ void PcCpu::Execute64()
         Operand o = modrm(0);
 
         if (o.isReg || (o.reg & 7) != 1) UD();
+
+        // SMP: атомарно, одной операцией хоста
+        if (smp)
+        {
+            lockTx = false;
+
+            if (W)
+            {
+                if (o.lin & 15) GP0();
+
+                const uint64_t expect[2] = { g[EAX], g[EDX] };
+                const uint64_t value[2] = { g[EBX], g[ECX] };
+                uint64_t old[2] = {};
+
+                if (LockCmpxchg16(o.lin, expect, value, old))
+                {
+                    bool equal = old[0] == expect[0] && old[1] == expect[1];
+
+                    if (!equal)
+                    {
+                        g[EAX] = old[0];
+                        g[EDX] = old[1];
+                    }
+
+                    eflags = equal ? (eflags | ZF) : (eflags & ~ZF);
+                    return;
+                }
+            }
+            else
+            {
+                uint64_t expect = ((uint64_t)(uint32_t)g[EDX] << 32) | (uint32_t)g[EAX];
+                uint64_t old = 0;
+
+                if (LockCmpxchg8(o.lin, true, expect, ((uint64_t)(uint32_t)g[ECX] << 32) | (uint32_t)g[EBX], old))
+                {
+                    bool equal = old == expect;
+
+                    if (!equal)
+                    {
+                        g[EAX] = (uint32_t)old;
+                        g[EDX] = (uint32_t)(old >> 32);
+                    }
+
+                    eflags = equal ? (eflags | ZF) : (eflags & ~ZF);
+                    return;
+                }
+            }
+        }
 
         if (W)
         {

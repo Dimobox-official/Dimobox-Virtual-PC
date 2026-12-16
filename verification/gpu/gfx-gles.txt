@@ -1,0 +1,17 @@
+svga3d: GPU Adreno (TM) 840 / OpenGL ES 3.2 V@0842.56.1 (GIT@3b1a33a44e, Ie2380a9fe8, 1792855470) (Date:10/24/26), GL 32, s3tc 1
+PASS overlapping rows
+PASS DXT5 edge blocks
+PASS 16/32-bit clear and present
+PASS 16/32-bit clear and present
+PASS 16/32-bit clear and present
+PASS 16/32-bit clear and present
+PASS 16/32-bit clear and present
+PASS 16/32-bit clear and present
+PASS linear StretchRect
+PASS point StretchRect
+PASS clear/readback/present including final pixel
+SURFACE,800,600,36,2.07046 ms per operation
+PASS clear/readback/present including final pixel
+SURFACE,1280,720,36,3.52711 ms per operation
+PASS 3D command rate and idle
+GPU readbacks 88, failures 0

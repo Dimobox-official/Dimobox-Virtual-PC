@@ -449,7 +449,9 @@ void PcNe2000::E1kSegment(std::vector<uint8_t>& pkt)
     const E1kContext& c = e1kCtx;
     size_t hdr = c.hdrLen;
 
-    if (hdr == 0 || hdr >= pkt.size() || c.mss == 0 || c.tucss + 18 > hdr)
+    if (hdr == 0 || hdr >= pkt.size() || c.mss == 0 || c.tucss + 18 > hdr ||
+        c.ipcss + (c.ip ? 20 : 40) > hdr || (e1kTxsm && c.tucso + 2 > hdr) ||
+        (e1kIxsm && c.ip && c.ipcso + 2 > hdr))
     {
         E1kSend(pkt);
         return;
@@ -458,7 +460,7 @@ void PcNe2000::E1kSegment(std::vector<uint8_t>& pkt)
     bool ipv4 = c.ip;
     uint32_t seq = ((uint32_t)BigGet16(pkt.data() + c.tucss + 4) << 16) | BigGet16(pkt.data() + c.tucss + 6);
     uint16_t ipId = ipv4 ? BigGet16(pkt.data() + c.ipcss + 4) : 0;
-    uint16_t pseudo = BigGet16(pkt.data() + c.tucso);
+    uint16_t pseudo = e1kTxsm ? BigGet16(pkt.data() + c.tucso) : 0;
     size_t payload = pkt.size() - hdr;
     size_t done = 0;
 
@@ -467,7 +469,9 @@ void PcNe2000::E1kSegment(std::vector<uint8_t>& pkt)
         size_t chunk = std::min<size_t>(c.mss, payload - done);
         bool last = done + chunk >= payload;
 
-        std::vector<uint8_t> s(pkt.begin(), pkt.begin() + hdr);
+        std::vector<uint8_t> s;
+        s.reserve(hdr + chunk);
+        s.insert(s.end(), pkt.begin(), pkt.begin() + hdr);
         s.insert(s.end(), pkt.begin() + hdr + done, pkt.begin() + hdr + done + chunk);
 
         if (ipv4)
@@ -666,25 +670,12 @@ bool PcNe2000::E1kReceive(const std::vector<uint8_t>& frame)
     uint32_t rctl = r[Rctl >> 2];
     uint32_t bufSize = sizes[(rctl >> 16) & 3] * ((rctl & 0x02000000) && ((rctl >> 16) & 3) ? 16 : 1);
 
-    std::vector<uint8_t> data(frame);
-
-    if (data.size() < 60)
-    {
-        data.resize(60, 0);
-    }
-
-    // без SECRC кадр приходит вместе с CRC
-    if (!(rctl & 0x04000000))
-    {
-        uint32_t crc = Crc32(data.data(), data.size());
-
-        for (int i = 0; i < 4; i++)
-        {
-            data.push_back((uint8_t)(crc >> (8 * i)));
-        }
-    }
-
-    uint32_t needed = (uint32_t)((data.size() + bufSize - 1) / bufSize);
+    // У заполненного кольца этот кадр останется в очереди до следующего тика.
+    // Проверяем место до вычисления CRC и копирования.
+    bool withCrc = !(rctl & 0x04000000);
+    size_t padded = std::max<size_t>(60, frame.size());
+    size_t length = padded + (withCrc ? 4 : 0);
+    uint32_t needed = (uint32_t)((length + bufSize - 1) / bufSize);
     uint32_t head = r[Rdh >> 2] % count;
     uint32_t tail = r[Rdt >> 2] % count;
     uint32_t free = tail >= head ? tail - head : count - head + tail;
@@ -695,6 +686,19 @@ bool PcNe2000::E1kReceive(const std::vector<uint8_t>& frame)
         return false;       // нет свободных дескрипторов: кадр подождёт
     }
 
+    // При SECRC и обычном размере кадра DMA читает прямо из очереди NAT.
+    std::vector<uint8_t> extended;
+    if (length != frame.size())
+    {
+        extended.resize(length, 0);
+        std::copy(frame.begin(), frame.end(), extended.begin());
+        if (withCrc)
+        {
+            uint32_t crc = Crc32(extended.data(), padded);
+            for (int i = 0; i < 4; i++) extended[padded + i] = (uint8_t)(crc >> (8 * i));
+        }
+    }
+    const auto& data = extended.empty() ? frame : extended;
     uint64_t base = ((uint64_t)r[Rdbah >> 2] << 32) | (r[Rdbal >> 2] & ~0xFu);
     size_t done = 0;
 

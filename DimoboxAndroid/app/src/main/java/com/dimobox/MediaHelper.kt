@@ -197,4 +197,52 @@ object MediaHelper {
     } catch (e: Throwable) {
         null
     }
+
+    // Потоковая загрузка магазина с проверяемым лимитом и отменой.
+    @JvmStatic
+    fun download(url: String, path: String, limit: Long): String {
+        var connection: java.net.HttpURLConnection? = null
+        return try {
+            var target = java.net.URL(url)
+            var hops = 0
+            while (true) {
+                require(target.protocol == "https") { "Требуется HTTPS" }
+                val conn = target.openConnection() as java.net.HttpURLConnection
+                connection = conn
+                conn.connectTimeout = 10000
+                conn.readTimeout = 15000
+                conn.instanceFollowRedirects = false
+                conn.setRequestProperty("User-Agent", "DimoboxAppStore/1.0")
+                val status = conn.responseCode
+                if (status in 300..399) {
+                    require(hops++ < 6) { "Слишком много перенаправлений" }
+                    val location = conn.getHeaderField("Location") ?: error("Пустое перенаправление")
+                    target = java.net.URL(target, location)
+                    conn.disconnect()
+                    continue
+                }
+                require(status == 200) { "HTTP $status" }
+                break
+            }
+            connection!!.inputStream.use { input ->
+                java.io.FileOutputStream(path).use { output ->
+                    val buffer = ByteArray(65536)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        require(n.toLong() <= limit - total) { "Превышен размер файла" }
+                        output.write(buffer, 0, n)
+                        total += n
+                        check(NativeBridge.downloadProgress(total, limit)) { "Загрузка отменена" }
+                    }
+                }
+            }
+            ""
+        } catch (e: Exception) {
+            e.message ?: "Ошибка загрузки"
+        } finally {
+            connection?.disconnect()
+        }
+    }
 }

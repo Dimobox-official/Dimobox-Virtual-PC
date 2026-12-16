@@ -57,6 +57,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun importVm() = vmPicker.launch(arrayOf("*/*"))
 
+    // драйвер GPU (Turnip): zip AdrenoTools -> внутренняя память, затем снова окно драйверов
+    private val driverPicker = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val result = try { Result.success(GpuDrivers.import(this, uri)) } catch (e: Exception) { Result.failure(e) }
+        result.onSuccess {
+            GpuDrivers.select(this, it)
+            android.widget.Toast.makeText(this, T.t("Driver added: ", "Драйвер добавлен: ", "Драйвер додано: ") + it.name, android.widget.Toast.LENGTH_LONG).show()
+        }.onFailure {
+            android.widget.Toast.makeText(this, ErrorText.message(it.message), android.widget.Toast.LENGTH_LONG).show()
+        }
+        GpuDrivers.show(this) { driverPickerLaunch() }
+    }
+
+    private fun driverPickerLaunch(): Unit = driverPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+
     // архив — распаковать в фоне; образ диска — экран новой ВМ с этим диском
     private fun runImport(uri: android.net.Uri) {
         val isZip = try { VmImport.isZip(this, uri) } catch (e: Exception) { false }
@@ -69,7 +84,7 @@ class MainActivity : AppCompatActivity() {
             val result = try { Result.success(VmImport.unpack(this, uri)) } catch (e: Exception) { Result.failure(e) }
             runOnUiThread {
                 dialog.dismiss()
-                val text = result.fold({ getString(R.string.import_done, it.name) }, { getString(R.string.import_failed, it.message ?: "?") })
+                val text = result.fold({ getString(R.string.import_done, it.name) }, { getString(R.string.import_failed, ErrorText.message(it.message)) })
                 android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show()
                 onResume()
             }
@@ -103,6 +118,10 @@ class MainActivity : AppCompatActivity() {
             (if (android.os.Build.SUPPORTED_ABIS.firstOrNull() == "x86") "x86" else if (android.os.Build.SUPPORTED_ABIS.firstOrNull() == "x86_64") "x86-64" else "ARM64") + if (NativeBridge.hasJit()) " · JIT" else " · Interp"
 
         val fab = findViewById<ExtendedFloatingActionButton>(R.id.fab)
+        // у Windows 95 и XP кнопка — прямоугольная, как в этих системах
+        if (Global.themeMode(this) in setOf("win95", "xp")) {
+            fab.shapeAppearanceModel = fab.shapeAppearanceModel.withCornerSize(attrDim(R.attr.dbBtnRadius))
+        }
         if (savedInstanceState == null) {
             fab.scaleX = 0f
             fab.scaleY = 0f
@@ -136,6 +155,9 @@ class MainActivity : AppCompatActivity() {
         nav.menu.add(0, 3, 2, T.t("General settings", "Общие настройки", "Загальні налаштування")).setIcon(R.drawable.ic_m_tune)
         nav.menu.add(0, 4, 3, T.t("About", "О программе", "Про програму")).setIcon(R.drawable.ic_m_info)
         nav.menu.add(0, 5, 1, R.string.import_vm).setIcon(R.drawable.ic_m_import)
+        nav.menu.add(0, 6, 1, T.t("OS store", "Магазин ОС", "Магазин ОС")).setIcon(R.drawable.ic_m_store)
+        nav.menu.add(0, 7, 2, T.t("GPU driver (Turnip)", "Драйвер GPU (Turnip)", "Драйвер GPU (Turnip)")).setIcon(R.drawable.ic_m_cpu)
+        nav.menu.add(0, 8, 2, T.t("Core applications", "Приложения Dimobox Core", "Програми Dimobox Core")).setIcon(R.drawable.ic_m_store)
         nav.setNavigationItemSelectedListener {
             drawer.closeDrawers()
             when (it.itemId) {
@@ -143,13 +165,20 @@ class MainActivity : AppCompatActivity() {
                 3 -> Global.showSettings(this) { onResume() }
                 4 -> Global.showAbout(this)
                 5 -> importVm()
+                6 -> OsStore.show(this) { onResume() }
+                7 -> GpuDrivers.show(this) { driverPickerLaunch() }
+                8 -> CoreAppStore.show(this)
             }
             true
         }
         drawer.addView(nav, androidx.drawerlayout.widget.DrawerLayout.LayoutParams((290 * resources.displayMetrics.density).toInt(),
             ViewGroup.LayoutParams.MATCH_PARENT, android.view.Gravity.START))
         content.addView(drawer)
-        findViewById<View>(R.id.header).setOnClickListener { drawer.openDrawer(android.view.Gravity.START) }
+        findViewById<View>(R.id.header).apply {
+            isFocusable = true
+            if (onTelevision()) setOnFocusChangeListener { v, focused -> v.alpha = if (focused) 0.72f else 1f }
+            setOnClickListener { drawer.openDrawer(android.view.Gravity.START) }
+        }
         // «Назад» при открытом боковом меню закрывает меню, а не приложение
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(false) {
             init {
@@ -231,11 +260,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateCount() {
         val total = vms.sumOf { VmStore.size(it) }
-        val count = when (T.t("en", "ru", "uk")) {
-            "ru" -> "Машин: ${vms.size}"
-            "uk" -> "Машин: ${vms.size}"
-            else -> "Machines: ${vms.size}"
-        }
+        val count = T.t("Machines: ", "Машин: ", "Машин: ") + vms.size
         findViewById<TextView>(R.id.listCount).text = if (total > 0) "$count  ·  ${VmStore.sizeText(total)}" else count
     }
 
@@ -288,6 +313,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun describe(vm: Vm): String {
         val parts = mutableListOf(getString(R.string.ram_short, if (vm.ramMb >= 1024) "${vm.ramMb / 1024} GB" else "${vm.ramMb} MB"))
+        parts += when {
+            !vm.networkEnabled -> T.t("Network off", "Сеть выкл.", "Мережу вимкнено")
+            vm.cfg["networkMode"] == "tap" -> "TAP"
+            else -> "NAT"
+        }
         val hdd = vm.uriName("hd") ?: vm.hddFile?.takeIf { it.exists() }?.let { "HDD ${it.name}" }
         parts += hdd ?: getString(R.string.no_disk)
         vm.uriName("cd")?.let { parts += "CD $it" }
@@ -295,6 +325,24 @@ class MainActivity : AppCompatActivity() {
         val size = VmStore.size(vm)
         if (size > 0) parts += VmStore.sizeText(size)
         return parts.joinToString("  ·  ")
+    }
+
+    private fun switchNetwork(vm: Vm, enabled: Boolean) {
+        val message = try {
+            if ((NativeBridge.isRunning() && Global.runningVmDir == vm.dir.absolutePath) || !vm.saveNetwork(enabled)) {
+                T.t("Shut down the guest OS to change the network adapter.",
+                    "Завершите работу гостевой ОС, чтобы изменить сетевой адаптер.",
+                    "Завершіть роботу гостьової ОС, щоб змінити мережевий адаптер.")
+            } else {
+                val index = vms.indexOf(vm)
+                if (index >= 0) list.adapter?.notifyItemChanged(index)
+                if (enabled) T.t("Network enabled (NAT)", "Сеть включена (NAT)", "Мережу ввімкнено (NAT)")
+                else T.t("Network disabled", "Сеть выключена", "Мережу вимкнено")
+            }
+        } catch (_: java.io.IOException) {
+            T.t("Cannot save network settings", "Не удалось сохранить настройки сети", "Не вдалося зберегти налаштування мережі")
+        }
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
     }
 
     private fun confirmDelete(vm: Vm) {
@@ -370,13 +418,20 @@ class MainActivity : AppCompatActivity() {
                 val menu = PopupMenu(this@MainActivity, anchor)
                 menu.menu.add(0, 1, 0, R.string.start)
                 menu.menu.add(0, 2, 1, R.string.settings)
-                menu.menu.add(0, 4, 2, T.t("Clone", "Клонировать", "Клонувати"))
-                menu.menu.add(0, 3, 3, R.string.delete)
+                // Импортированные TAP и перенаправление портов настраиваются в редакторе.
+                if (vm.cfg["networkMode"] != "tap" && vm.cfg["hostForward"].isNullOrBlank()) {
+                    menu.menu.add(0, 5, 2, if (vm.networkEnabled)
+                        T.t("Disable network", "Отключить сеть", "Вимкнути мережу")
+                    else T.t("Enable internet (NAT)", "Включить интернет (NAT)", "Увімкнути інтернет (NAT)"))
+                }
+                menu.menu.add(0, 4, 3, T.t("Clone", "Клонировать", "Клонувати"))
+                menu.menu.add(0, 3, 4, R.string.delete)
                 menu.setOnMenuItemClickListener {
                     when (it.itemId) {
                         1 -> open()
                         2 -> h.itemView.performClick()
                         3 -> confirmDelete(vm)
+                        5 -> switchNetwork(vm, !vm.networkEnabled)
                         4 -> {
                             val copy = VmStore.newFolder(this@MainActivity, vm.name + " copy")
                             vm.dir.copyRecursively(copy)

@@ -14,7 +14,7 @@ class PcControlBar
 
 public:
 
-    enum Id { None, Hdd, Cd, Floppy, Shared, Net, Sound, Pause, Reset, CtrlAltDel, Power, Snapshot, Shot, Full };
+    enum Id { None, Hdd, Cd, Floppy, Shared, Net, Sound, Pause, Reset, CtrlAltDel, Power, Snapshot, Shot, Full, Crt };
 
     struct Item
     {

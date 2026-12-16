@@ -1,5 +1,6 @@
 ﻿#include "PcGui.h"
 #include "PcGuiFont.h"
+#include "PcGuiText.h"
 #include "PcHttp.h"
 #include "Lang.h"
 #include "PcMedia.h"
@@ -152,6 +153,48 @@ namespace
         return out;
     }
 
+    // Конец тега ищется вне кавычек, иначе '>' внутри атрибута ломает разметку.
+    size_t TagEnd(const std::string& html, size_t start)
+    {
+        char quote = 0;
+        for (size_t i = start; i < html.size(); ++i)
+        {
+            const char c = html[i];
+            if (quote)
+            {
+                if (c == quote) quote = 0;
+            }
+            else if (c == '"' || c == '\'') quote = c;
+            else if (c == '>') return i;
+        }
+        return std::string::npos;
+    }
+
+    std::string HtmlAttribute(const std::string& tag, size_t position, const char* key)
+    {
+        if (position == std::string::npos) return {};
+        while (position < tag.size())
+        {
+            while (position < tag.size() && (std::isspace((unsigned char)tag[position]) || tag[position] == '/')) ++position;
+            const size_t begin = position;
+            while (position < tag.size() && !std::isspace((unsigned char)tag[position]) &&
+                tag[position] != '=' && tag[position] != '/') ++position;
+            if (position == begin) break;
+            const std::string name = Lower(tag.substr(begin, position - begin));
+            while (position < tag.size() && std::isspace((unsigned char)tag[position])) ++position;
+            if (position >= tag.size() || tag[position] != '=') continue;
+            ++position;
+            while (position < tag.size() && std::isspace((unsigned char)tag[position])) ++position;
+            if (position == tag.size()) break;
+            const char quote = tag[position] == '"' || tag[position] == '\'' ? tag[position++] : 0;
+            const size_t value = position;
+            while (position < tag.size() && (quote ? tag[position] != quote : !std::isspace((unsigned char)tag[position]))) ++position;
+            if (name == key) return tag.substr(value, position - value);
+            if (quote && position < tag.size()) ++position;
+        }
+        return {};
+    }
+
     // ссылка относительно адреса страницы
     std::string Resolve(const std::string& base, std::string href)
     {
@@ -182,7 +225,7 @@ namespace
             return base.substr(0, scheme + 1) + href;
         }
 
-        size_t hostEnd = base.find('/', scheme + 3);
+        const size_t hostEnd = base.find_first_of("/?#", scheme + 3);
         std::string origin = hostEnd == std::string::npos ? base : base.substr(0, hostEnd);
 
         if (href[0] == '/')
@@ -190,12 +233,12 @@ namespace
             return origin + href;
         }
 
-        std::string dir = hostEnd == std::string::npos ? origin + "/" : base.substr(0, base.find_last_of('/') + 1);
+        const std::string clean = base.substr(0, base.find_first_of("?#"));
+        const std::string dir = clean.size() == origin.size() ? origin + "/" : clean.substr(0, clean.find_last_of('/') + 1);
 
         if (href[0] == '?')
         {
-            size_t q = base.find('?');
-            return (q == std::string::npos ? base : base.substr(0, q)) + href;
+            return clean + href;
         }
 
         // ./ и ../
@@ -230,7 +273,7 @@ namespace
         "<li><a href=\"https://example.com/\">example.com</a></li>"
         "</ul>"
         "<h2>Keys</h2><p>Up/Down, PgUp/PgDn: scroll. Backspace: back. F5: reload. Tab: address field.</p>"
-        "<p>Pages are shown as text with links; scripts, styles and pictures are skipped.</p>"
+        "<p>Pages show text, links and supported images. JavaScript and CSS are not run.</p>"
         "</body></html>";
 }
 
@@ -257,9 +300,12 @@ std::string PcCoreGui::BrowserText() const
 
     for (const WebLine& line : webLines)
     {
+        int end = -1;
         for (const WebWord& w : line.words)
         {
-            out += w.text + " ";
+            if (end >= 0 && w.x > end) out += ' ';
+            out += w.text;
+            end = w.x + w.width;
         }
 
         out += "\n";
@@ -401,10 +447,17 @@ void PcCoreGui::BrowserTick()
 }
 
 
-// отправка формы: GET с полями формы (POST-формы тоже уходят как GET — поиски DuckDuckGo, Google, Bing это понимают)
+// Поддерживаются формы GET без пароля.
 void PcCoreGui::BrowserSubmit(int form, int button)
 {
-    std::string action = form >= 0 && form < (int)webForms.size() ? webForms[(size_t)form].action : browserUrl;
+    if (form < 0 || form >= (int)webForms.size()) return;
+    if (webForms[(size_t)form].method == "post")
+    {
+        webStatus = "POST form submission is not supported";
+        dirty = true;
+        return;
+    }
+    std::string action = webForms[(size_t)form].action;
     std::string query;
 
     for (size_t k = 0; k < webFields.size(); k++)
@@ -416,6 +469,12 @@ void PcCoreGui::BrowserSubmit(int form, int button)
             continue;
         }
 
+        if (f.type == "password")
+        {
+            webStatus = "Password fields cannot be sent as a URL";
+            dirty = true;
+            return;
+        }
         query += (query.empty() ? "" : "&") + Encode(f.name) + "=" + Encode(f.value);
     }
 
@@ -460,6 +519,11 @@ void PcCoreGui::BrowserSetPage(const std::string& source, const std::string& url
 {
     browserUrl = url;
     webBlocks.clear();
+    if (webImageJob)
+    {
+        webImageJob->stop = true;
+        webImageJob.reset();
+    }
     webImages.clear();
     webForms.clear();
     webFields.clear();
@@ -484,7 +548,7 @@ void PcCoreGui::BrowserSetPage(const std::string& source, const std::string& url
 
         if (PcMedia::DecodeImage(bytes, webImageW, webImageH, webImage))
         {
-            webTitle = Lang::ToScreen(url.substr(url.find_last_of('/') + 1)) + "  " + std::to_string(webImageW) + " x " + std::to_string(webImageH);
+            webTitle = url.substr(url.find_last_of('/') + 1) + "  " + std::to_string(webImageW) + " x " + std::to_string(webImageH);
             return;
         }
     }
@@ -495,11 +559,15 @@ void PcCoreGui::BrowserSetPage(const std::string& source, const std::string& url
         body = FromCp1251(source);
     }
 
-    bool plainText = lowerType.find("text/plain") != std::string::npos;
+    const bool plainText = lowerType.find("text/plain") != std::string::npos;
+    const std::string lowerBody = plainText ? std::string() : Lower(body);
+    std::string baseUrl = url;
+    bool baseSeen = false;
 
     WebBlock block;
     int style = 0, bold = 0, heading = 0, link = -1, listDepth = 0, currentForm = -1;
     bool pre = plainText;
+    bool spaceBefore = false, pendingSpace = false;
     std::string word;
 
     auto flushWord = [&]()
@@ -508,7 +576,7 @@ void PcCoreGui::BrowserSetPage(const std::string& source, const std::string& url
         {
             int s = heading ? 3 : pre ? 2 : bold ? 1 : style;
 
-            block.runs.push_back({ Lang::ToScreen(word), s, link });
+            block.runs.push_back({ std::move(word), s, link, -1, -1, spaceBefore });
             word.clear();
         }
     };
@@ -523,13 +591,15 @@ void PcCoreGui::BrowserSetPage(const std::string& source, const std::string& url
         }
 
         block = WebBlock();
-        block.indent = listDepth * 18;
+        pendingSpace = false;
+        block.indent = std::min(8, listDepth) * 18;
         block.pre = pre;
         block.gapBefore = gap;
     };
 
     auto addChar = [&](uint32_t c)
     {
+        if (pre && c == '\r') return;
         if (pre && c == '\n')
         {
             newBlock(0);
@@ -539,7 +609,14 @@ void PcCoreGui::BrowserSetPage(const std::string& source, const std::string& url
         if (!pre && (c == ' ' || c == '\n' || c == '\r' || c == '\t'))
         {
             flushWord();
+            pendingSpace = true;
             return;
+        }
+
+        if (word.empty())
+        {
+            spaceBefore = pendingSpace;
+            pendingSpace = false;
         }
 
         if (c == '\t')
@@ -558,7 +635,8 @@ void PcCoreGui::BrowserSetPage(const std::string& source, const std::string& url
     {
         char c = body[i];
 
-        if (c == '<' && !plainText)
+        if (c == '<' && !plainText && i + 1 < n &&
+            (std::isalpha((unsigned char)body[i + 1]) || body[i + 1] == '/' || body[i + 1] == '!' || body[i + 1] == '?'))
         {
             // комментарий
             if (body.compare(i, 4, "<!--") == 0)
@@ -568,7 +646,7 @@ void PcCoreGui::BrowserSetPage(const std::string& source, const std::string& url
                 continue;
             }
 
-            size_t end = body.find('>', i);
+            size_t end = TagEnd(body, i + 1);
 
             if (end == std::string::npos)
             {
@@ -583,45 +661,38 @@ void PcCoreGui::BrowserSetPage(const std::string& source, const std::string& url
             size_t nameEnd = rest.find_first_of(" \t\r\n/");
             std::string name = Lower(rest.substr(0, nameEnd));
 
-            auto attribute = [&](const char* key) -> std::string
+            const auto attribute = [&](const char* key) { return HtmlAttribute(rest, nameEnd, key); };
+            const auto closeAfter = [&](size_t closingPos)
             {
-                std::string low = Lower(rest);
-                size_t at = low.find(std::string(key) + "=");
-
-                if (at == std::string::npos)
-                {
-                    return {};
-                }
-
-                at += std::strlen(key) + 1;
-
-                char q = at < rest.size() ? rest[at] : 0;
-
-                if (q == '"' || q == '\'')
-                {
-                    size_t stop = rest.find(q, at + 1);
-                    return rest.substr(at + 1, stop == std::string::npos ? std::string::npos : stop - at - 1);
-                }
-
-                size_t stop = rest.find_first_of(" \t>", at);
-                return rest.substr(at, stop == std::string::npos ? std::string::npos : stop - at);
+                const auto endOfTag = TagEnd(body, closingPos);
+                return endOfTag == std::string::npos ? n : endOfTag + 1;
             };
+            if (!closing && name == "base" && !baseSeen)
+            {
+                const auto href = Resolve(url, Decode(attribute("href")));
+                if (href.starts_with("https://") || href.starts_with("http://"))
+                {
+                    baseUrl = href;
+                    baseSeen = true;
+                }
+                continue;
+            }
 
             // содержимое этих элементов не показывается
             if (!closing && (name == "script" || name == "style" || name == "noscript" || name == "svg" || name == "template"))
             {
-                size_t stop = Lower(body).find("</" + name, i);
-                i = stop == std::string::npos ? n : body.find('>', stop) + 1;
+                size_t stop = lowerBody.find("</" + name, i);
+                i = stop == std::string::npos ? n : closeAfter(stop);
                 continue;
             }
 
             if (!closing && name == "title")
             {
-                size_t stop = Lower(body).find("</title", i);
+                size_t stop = lowerBody.find("</title", i);
                 std::string t = body.substr(i, stop == std::string::npos ? 0 : stop - i);
 
-                webTitle = Lang::ToScreen(t.substr(0, 120));
-                i = stop == std::string::npos ? n : body.find('>', stop) + 1;
+                webTitle = Decode(t);
+                i = stop == std::string::npos ? n : closeAfter(stop);
                 continue;
             }
 
@@ -630,7 +701,7 @@ void PcCoreGui::BrowserSetPage(const std::string& source, const std::string& url
                 newBlock(0);
             }
             else if (name == "p" || name == "div" || name == "tr" || name == "table" || name == "section" || name == "article" ||
-                name == "header" || name == "footer" || name == "nav" || name == "form" || name == "blockquote" ||
+                name == "header" || name == "footer" || name == "nav" || name == "blockquote" ||
                 name == "dt" || name == "dd" || name == "main" || name == "aside" || name == "figure" || name == "center")
             {
                 newBlock(name == "p" ? 6 : 0);
@@ -648,15 +719,16 @@ void PcCoreGui::BrowserSetPage(const std::string& source, const std::string& url
             else if (name == "li" && !closing)
             {
                 newBlock(0);
-                block.runs.push_back({ "\x07", 0, -1 });
+                block.runs.push_back({ "•", 0, -1 });
+                pendingSpace = true;
             }
             else if (name == "hr")
             {
                 newBlock(6);
-                block.runs.push_back({ std::string(40, '\xC4'), 0, -1 });
+                block.runs.push_back({ "────────────────────", 0, -1 });
                 newBlock(6);
             }
-            else if (name == "pre" || name == "textarea")
+            else if (name == "pre")
             {
                 newBlock(4);
                 pre = !closing;
@@ -669,7 +741,8 @@ void PcCoreGui::BrowserSetPage(const std::string& source, const std::string& url
             }
             else if (name == "td")
             {
-                addChar(' ');
+                flushWord();
+                pendingSpace = true;
             }
             else if (name == "a")
             {
@@ -681,7 +754,7 @@ void PcCoreGui::BrowserSetPage(const std::string& source, const std::string& url
                 }
                 else
                 {
-                    std::string href = Resolve(url, Decode(attribute("href")));
+                    std::string href = Resolve(baseUrl, Decode(attribute("href")));
 
                     if (!href.empty())
                     {
@@ -692,34 +765,38 @@ void PcCoreGui::BrowserSetPage(const std::string& source, const std::string& url
             }
             else if (name == "img" && !closing)
             {
-                std::string src = Resolve(url, Decode(attribute("src")));
-                std::string alt = attribute("alt");
+                std::string src = Resolve(baseUrl, Decode(attribute("src")));
+                if (src.empty()) src = Resolve(baseUrl, Decode(attribute("data-src")));
+                std::string alt = Decode(attribute("alt"));
 
                 flushWord();
 
-                if (!src.empty() && src.find("://") != std::string::npos && webImages.size() < 24)
+                if ((src.starts_with("http://") || src.starts_with("https://")) && webImages.size() < 24)
                 {
                     webImages.push_back({ src, {}, 0, 0 });
-                    block.runs.push_back({ "", 0, link, (int)webImages.size() - 1 });
+                    block.runs.push_back({ alt, 0, link, (int)webImages.size() - 1, -1, pendingSpace });
+                    pendingSpace = true;
                 }
                 else if (!alt.empty())
                 {
-                    block.runs.push_back({ Lang::ToScreen("[" + alt.substr(0, 60) + "]"), 0, link });
+                    block.runs.push_back({ "[" + alt + "]", 0, link, -1, -1, pendingSpace });
+                    pendingSpace = true;
                 }
             }
             else if (!closing && (name == "select" || name == "iframe" || name == "video" || name == "audio" || name == "canvas" ||
                 rest.find(" hidden") != std::string::npos || Lower(rest).find("display:none") != std::string::npos ||
-                Lower(rest).find("display: none") != std::string::npos || Lower(rest).find("aria-hidden=\"true\"") != std::string::npos))
+                Lower(rest).find("display: none") != std::string::npos ))
             {
                 // скрытое и непоказываемое — пропустить до закрывающего тега
                 if (rest.back() != '/')
                 {
-                    size_t stop = Lower(body).find("</" + name, i);
-                    i = stop == std::string::npos ? i : body.find('>', stop) + 1;
+                    size_t stop = lowerBody.find("</" + name, i);
+                    i = stop == std::string::npos ? i : closeAfter(stop);
                 }
             }
             else if (name == "form")
             {
+                newBlock(4);
                 if (closing)
                 {
                     currentForm = -1;
@@ -728,7 +805,7 @@ void PcCoreGui::BrowserSetPage(const std::string& source, const std::string& url
                 {
                     std::string action = attribute("action");
 
-                    webForms.push_back({ action.empty() ? url : Resolve(url, Decode(action)), Lower(attribute("method")) });
+                    webForms.push_back({ action.empty() ? url : Resolve(baseUrl, Decode(action)), Lower(attribute("method")) });
                     currentForm = (int)webForms.size() - 1;
                 }
             }
@@ -767,7 +844,7 @@ void PcCoreGui::BrowserSetPage(const std::string& source, const std::string& url
 
                     if (name == "button")
                     {
-                        size_t stop = Lower(body).find("</button", i);
+                        size_t stop = lowerBody.find("</button", i);
 
                         if (stop != std::string::npos)
                         {
@@ -786,7 +863,7 @@ void PcCoreGui::BrowserSetPage(const std::string& source, const std::string& url
                             while (!plain.empty() && plain.back() == ' ') plain.pop_back();
 
                             if (!plain.empty()) label = plain;
-                            i = body.find('>', stop) + 1;
+                            i = closeAfter(stop);
                         }
                     }
 
@@ -795,17 +872,17 @@ void PcCoreGui::BrowserSetPage(const std::string& source, const std::string& url
                         label = Lang::Tr("Search");
                     }
 
-                    block.runs.push_back({ Lang::ToScreen(" " + label.substr(0, 40) + " "), 1, -1, -1, (int)webFields.size() - 1 });
+                    block.runs.push_back({ " " + Decode(label) + " ", 1, -1, -1, (int)webFields.size() - 1 });
                 }
             }
             else if (name == "textarea" && !closing)
             {
-                size_t stop = Lower(body).find("</textarea", i);
+                size_t stop = lowerBody.find("</textarea", i);
 
                 flushWord();
                 webFields.push_back({ currentForm, Decode(attribute("name")), stop == std::string::npos ? "" : body.substr(i, stop - i), "text" });
                 block.runs.push_back({ "", 0, -1, -1, (int)webFields.size() - 1 });
-                i = stop == std::string::npos ? i : body.find('>', stop) + 1;
+                i = stop == std::string::npos ? i : closeAfter(stop);
             }
 
             continue;
@@ -828,18 +905,20 @@ void PcCoreGui::BrowserSetPage(const std::string& source, const std::string& url
             }
         }
 
-        // UTF-8 последовательность целиком
-        unsigned char u = (unsigned char)c;
-        int extra = u >= 0xF0 ? 3 : u >= 0xE0 ? 2 : u >= 0xC0 ? 1 : 0;
-        uint32_t code = extra == 3 ? (u & 7) : extra == 2 ? (u & 15) : extra == 1 ? (u & 31) : u;
-
-        i++;
-
-        for (int k = 0; k < extra && i < n; k++, i++)
+        const unsigned char u = (unsigned char)body[i++];
+        int extra = u >= 0xF0 && u <= 0xF4 ? 3 : u >= 0xE0 && u <= 0xEF ? 2 : u >= 0xC2 && u <= 0xDF ? 1 : 0;
+        uint32_t code = extra ? u & ((1u << (6 - extra)) - 1u) : u < 128 ? u : 0xFFFD;
+        for (int k = 0; k < extra; ++k)
         {
-            code = (code << 6) | ((unsigned char)body[i] & 0x3F);
+            if (i >= n || ((uint8_t)body[i] & 0xC0) != 0x80)
+            {
+                code = 0xFFFD;
+                break;
+            }
+            code = (code << 6) | ((uint8_t)body[i++] & 0x3F);
         }
-
+        const uint32_t minCode = extra == 3 ? 0x10000 : extra == 2 ? 0x800 : extra == 1 ? 0x80 : 0;
+        if (code < minCode || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) code = 0xFFFD;
         addChar(code);
     }
 
@@ -847,16 +926,10 @@ void PcCoreGui::BrowserSetPage(const std::string& source, const std::string& url
 
     if (webTitle.empty())
     {
-        webTitle = Lang::ToScreen(url);
+        webTitle = url;
     }
 
     // картинки страницы — в фоне
-    if (webImageJob)
-    {
-        webImageJob->stop = true;
-        webImageJob.reset();
-    }
-
     if (!webImages.empty())
     {
         auto job = std::make_shared<WebImageJob>();
@@ -912,117 +985,96 @@ void PcCoreGui::BrowserSetPage(const std::string& source, const std::string& url
 void PcCoreGui::BrowserLayout(int width)
 {
     PcGuiFont::PlainScope plain;
-
+    PcGuiText::Utf8Scope utf8;
     webLines.clear();
     webLayoutWidth = width;
+    width = std::max(1, width);
 
-    int space = TextWidth(" ");
-
-    for (const WebBlock& b : webBlocks)
+    const int space = TextWidth(" ");
+    for (const WebBlock& block : webBlocks)
     {
-        if (b.gapBefore && !webLines.empty())
+        if (block.gapBefore && !webLines.empty())
         {
             WebLine gap;
-            gap.height = b.gapBefore;
-            webLines.push_back(gap);
+            gap.height = block.gapBefore;
+            webLines.push_back(std::move(gap));
         }
 
+        const int indent = std::min(block.indent, width / 3);
+        const int contentWidth = width - indent;
         WebLine line;
-        int x = b.indent;
-
+        int x = indent;
         auto push = [&]()
         {
-            webLines.push_back(line);
+            webLines.push_back(std::move(line));
             line = WebLine();
-            x = b.indent + (b.pre ? 0 : 0);
+            x = indent;
         };
 
-        for (const WebRun& r : b.runs)
+        for (const WebRun& run : block.runs)
         {
-            // поле ввода — рамка 240 точек
-            if (r.field >= 0 && webFields[(size_t)r.field].type != "submit")
+            int spacing = run.spaceBefore && x > indent ? space : 0;
+            if (run.field >= 0 && webFields[(size_t)run.field].type != "submit")
             {
-                int fw = std::min(240, width);
-
-                if (x > b.indent && x + fw > width)
-                {
-                    push();
-                }
-
-                WebWord word;
-                word.x = x;
-                word.width = fw;
-                word.field = r.field;
-                line.words.push_back(word);
+                const int fieldWidth = std::min(240, contentWidth);
+                if (x > indent && x + spacing + fieldWidth > width) { push(); spacing = 0; }
+                line.words.push_back({ {}, x + spacing, fieldWidth, 0, -1, -1, run.field });
                 line.height = std::max(line.height, 24);
-                x += fw + space;
+                x += spacing + fieldWidth + space;
                 continue;
             }
 
-            // картинка: по ширине страницы, своя высота строки
-            if (r.image >= 0)
+            if (run.image >= 0)
             {
-                const WebImage& im = webImages[(size_t)r.image];
-
-                if (im.px.empty())
+                const auto& image = webImages[(size_t)run.image];
+                if (!image.px.empty())
                 {
+                    const int iw = std::min(image.w, contentWidth);
+                    if (x > indent && x + spacing + iw > width) { push(); spacing = 0; }
+                    line.words.push_back({ {}, x + spacing, iw, 0, run.link, run.image });
+                    line.height = std::max(line.height, std::max(1, image.h * iw / image.w) + 4);
+                    x += spacing + iw;
                     continue;
                 }
+                if (run.text.empty()) continue;
+            }
 
-                int iw = std::min(im.w, width), ih = std::max(1, im.h * iw / std::max(1, im.w));
+            const std::string text = run.image >= 0 ? "[" + run.text + "]" : run.text;
+            auto emit = [&](const std::string& part, int advance)
+            {
+                line.height = std::max(line.height, run.field >= 0 ? 24 : run.style == 3 ? 22 : 18);
+                line.words.push_back({ part, x + spacing, advance, run.style, run.link, -1, run.field });
+                x += spacing + advance;
+                spacing = 0;
+            };
 
-                if (x > b.indent && x + iw > width)
+            for (size_t at = 0; at < text.size();)
+            {
+                // Ограничиваем размер измеряемой строки и не разрезаем UTF-8.
+                size_t end = std::min(text.size(), at + (size_t)std::max(4, contentWidth));
+                while (end < text.size() && ((uint8_t)text[end] & 0xC0) == 0x80) --end;
+                std::string part = text.substr(at, end - at);
+                int advance = TextWidth(part, run.style);
+                if (x > indent && x + spacing + advance > width)
                 {
                     push();
+                    spacing = 0;
                 }
-
-                WebWord word;
-                word.x = x;
-                word.width = iw;
-                word.link = r.link;
-                word.image = r.image;
-                line.words.push_back(word);
-                line.height = std::max(line.height, ih + 4);
-                x += iw + space;
-                continue;
-            }
-
-            int w = TextWidth(r.text, r.style);
-
-            if (r.style == 3)
-            {
-                line.height = 22;
-            }
-
-            if (x > b.indent && x + w > width && !b.pre)
-            {
-                push();
-
-                if (r.style == 3)
+                while (advance > contentWidth && end > at + 1)
                 {
-                    line.height = 22;
+                    size_t cut = at + (end - at) * (size_t)contentWidth / (size_t)advance;
+                    cut = std::clamp(cut, at + 1, end - 1);
+                    while (cut > at && ((uint8_t)text[cut] & 0xC0) == 0x80) --cut;
+                    if (cut == at) break;
+                    end = cut;
+                    part = text.substr(at, end - at);
+                    advance = TextWidth(part, run.style);
                 }
+                emit(part, advance);
+                at = end;
+                if (at < text.size()) push();
             }
-
-            // слишком длинное слово режется
-            std::string text = r.text;
-
-            while (TextWidth(text, r.style) > width && text.size() > 1)
-            {
-                size_t cut = text.size() * (size_t)width / (size_t)std::max(1, TextWidth(text, r.style));
-                cut = std::max<size_t>(1, std::min(cut, text.size() - 1));
-
-                line.words.push_back({ text.substr(0, cut), x, TextWidth(text.substr(0, cut), r.style), r.style, r.link });
-                push();
-                text = text.substr(cut);
-            }
-
-            int tw = TextWidth(text, r.style);
-
-            line.words.push_back({ text, x, tw, r.style, r.link });
-            x += tw + space;
         }
-
         push();
     }
 }
@@ -1107,6 +1159,7 @@ void PcCoreGui::DrawBrowser(int x, int y, int w, int h)
         appButtons.push_back({ px + pw - bw - 8, py + 8, bw, 24, CmdBrowser + BrWallpaper, "wallpaper" });
 
         PcGuiFont::PlainScope plain;
+        PcGuiText::Utf8Scope utf8;
         Text(x + 4, y + h - 18, webTitle, 0x4A5568);
         return;
     }
@@ -1134,6 +1187,7 @@ void PcCoreGui::DrawBrowser(int x, int y, int w, int h)
 
     {
         PcGuiFont::PlainScope plain;
+        PcGuiText::Utf8Scope utf8;
         int ly = webViewY - webScroll;
 
         for (const WebLine& l : webLines)
@@ -1160,7 +1214,7 @@ void PcCoreGui::DrawBrowser(int x, int y, int w, int h)
                         }
 
                         bool focused = word.field == webFieldFocus;
-                        std::string shown = f.type == "password" ? std::string(f.value.size(), '*') : Lang::ToScreen(f.value);
+                        std::string shown = f.type == "password" ? std::string(f.value.size(), '*') : f.value;
 
                         Fill(wx, fy, word.width, 22, focused ? Navy : 0x8A96A8);
                         Fill(wx + 1, fy + 1, word.width - 2, 20, White);
@@ -1168,7 +1222,9 @@ void PcCoreGui::DrawBrowser(int x, int y, int w, int h)
                         // хвост текста, если не помещается
                         while (!shown.empty() && TextWidth(shown) > word.width - 10)
                         {
-                            shown.erase(shown.begin());
+                            size_t next = 1;
+                            while (next < shown.size() && ((uint8_t)shown[next] & 0xC0) == 0x80) ++next;
+                            shown.erase(0, next);
                         }
 
                         Text(wx + 4, fy + 3, shown, Black);
@@ -1184,7 +1240,8 @@ void PcCoreGui::DrawBrowser(int x, int y, int w, int h)
                     if (word.image >= 0)
                     {
                         const WebImage& im = webImages[(size_t)word.image];
-                        DrawImageFit(im.px, im.w, im.h, wx, ly + 2, word.width, l.height - 4);
+                        const int imageHeight = std::max(1, im.h * word.width / im.w);
+                        DrawImageFit(im.px, im.w, im.h, wx, ly + 2, word.width, imageHeight, true);
                         continue;
                     }
 
@@ -1233,10 +1290,19 @@ void PcCoreGui::DrawBrowser(int x, int y, int w, int h)
 
     // строка состояния
     PcGuiFont::PlainScope plain;
-    std::string state = webJob ? std::string(Lang::Tr("Loading...")) : webStatus;
-    std::string line = webTitle + (state.empty() ? "" : "   |   " + Lang::ToScreen(state));
-
-    Text(x + 4, y + h - 18, line.substr(0, (size_t)std::max(0, w / 6)), 0x4A5568);
+    const std::string state = webJob ? "Loading..." : webStatus;
+    const std::string line = webTitle + (state.empty() ? "" : "   |   " + state);
+    PcGuiText::Utf8Scope utf8;
+    const int oldStatusWidth = textClipW;
+    textClipX = x + 4;
+    textClipY = y + h - 19;
+    textClipW = std::max(0, w - 8);
+    textClipH = 18;
+    Text(x + 4, y + h - 18, line, 0x4A5568);
+    textClipX = oldX;
+    textClipY = oldY;
+    textClipW = oldStatusWidth;
+    textClipH = oldH;
 }
 
 
@@ -1319,7 +1385,7 @@ void PcCoreGui::BrowserPoints(int& backX, int& backY, int& homeX, int& homeY, in
 // колесо мыши: 3 строки (54 точки) на щелчок колеса
 void PcCoreGui::BrowserWheel(int steps)
 {
-    webScroll += steps * 54;
+    webScroll = (int)std::clamp<int64_t>((int64_t)webScroll + (int64_t)steps * 54, 0, std::max(0, webTotal - webViewH));
     dirty = true;
 }
 

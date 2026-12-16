@@ -1,0 +1,6 @@
+3D submission meter passed: elapsed time, wrap, idle, restart
+11x1400 opposite corners: 88 / 61600 bytes
+47x1069 opposite corners: 376 / 200972 bytes
+3392x2400 opposite corners: 27136 / 32563200 bytes
+3840x2400 opposite corners: 30720 / 36864000 bytes
+Android frame tests passed

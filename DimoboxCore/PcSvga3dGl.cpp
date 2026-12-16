@@ -4,6 +4,7 @@
 // переворачиваются, а при рисовании отражается Y в шейдере (и меняется обход граней). Отладка: DIMOBOX_SVGA3D_SOFT=1 —
 // программный растеризатор, DIMOBOX_GLSL=1 — печать шейдеров в trace.txt.
 #include "PcSvga3d.h"
+#include "PcSm3Filter.h"
 #include "PcVmsvga.h"
 #include "PcGpu3d.h"
 #include "PcFrontend.h"
@@ -43,7 +44,7 @@ namespace
         OpFrc = 19, OpM4x4 = 20, OpM4x3 = 21, OpM3x4 = 22, OpM3x3 = 23, OpM3x2 = 24,
         OpLoop = 27, OpRet = 28, OpEndLoop = 29, OpPow = 32, OpCrs = 33, OpSgn = 34,
         OpAbs = 35, OpNrm = 36, OpSinCos = 37, OpRep = 38, OpEndRep = 39, OpIf = 40, OpIfc = 41, OpElse = 42,
-        OpEndIf = 43, OpBreak = 44, OpBreakC = 45, OpMova = 46, OpTexKill = 65,
+        OpEndIf = 43, OpBreak = 44, OpBreakC = 45, OpMova = 46, OpTexCoord = 64, OpTexKill = 65,
         OpTex = 66, OpExpp = 78, OpLogp = 79, OpCnd = 80, OpCmp = 88, OpDp2Add = 90, OpDsx = 91,
         OpDsy = 92, OpTexLdd = 93, OpSetp = 94, OpTexLdl = 95, OpBreakP = 96,
     };
@@ -231,6 +232,13 @@ namespace
             }
         }
 
+        std::string Condition(const Param& a)
+        {
+            if (a.type == RegConstBool) return (a.modifier == 13 ? "!" : "") + BoolName(a.reg);
+            if (a.type == RegPredicate) return std::string(a.modifier == 13 ? "!p0." : "p0.") + "xyzw"[a.swizzle & 3];
+            return "(" + Src(a) + ").x != 0.0";
+        }
+
         void Line(const std::string& text)
         {
             g.body += std::string((size_t)depth * 2 + 2, ' ') + text + "\n";
@@ -314,13 +322,15 @@ namespace
 
             if (in.predicated)
             {
-                const Param& p = in.src[3];
+                // У texldd четвёртый источник — производная по Y, предикат вынесен в jump.
+                const uint8_t swizzle = in.srcCount == 4 ? uint8_t(in.jump) : in.src[3].swizzle;
+                const bool invert = in.srcCount == 4 ? (in.jump >> 8) == 13 : in.src[3].modifier == 13;
 
                 for (char c : m)
                 {
                     int k = c == 'x' ? 0 : c == 'y' ? 1 : c == 'z' ? 2 : 3;
-                    char pc = "xyzw"[(p.swizzle >> (k * 2)) & 3];
-                    Line(std::string("if (") + (p.modifier == 13 ? "!" : "") + "p0." + pc + ") " + name + "." + c + " = T." + c + ";");
+                    char pc = "xyzw"[(swizzle >> (k * 2)) & 3];
+                    Line(std::string("if (") + (invert ? "!" : "") + "p0." + pc + ") " + name + "." + c + " = T." + c + ";");
                 }
                 return;
             }
@@ -367,6 +377,13 @@ namespace
                 std::string t = "t" + std::to_string((int)in.dst.reg);
                 g.samplers |= 1u << (in.dst.reg & 15);
                 Line(t + " = texture(S" + std::to_string((int)in.dst.reg) + ", " + t + ".xy);");
+                return;
+            }
+
+            // ps_1_4: номер сэмплера задаёт регистр назначения rN.
+            if (s.pixel && s.major == 1 && in.srcCount == 1 && in.dst.reg < 8)
+            {
+                Write(in, "texture(" + Sampler(in.dst.reg) + ", (" + Src(in.src[0]) + ").xy)");
                 return;
             }
 
@@ -490,8 +507,8 @@ namespace
                     Write(in, "vec4(cos((" + Src(a) + ").w), sin((" + Src(a) + ").w), 0.0, 0.0)");
                     break;
 
-                case OpCnd: Write(in, "mix(" + Src(c) + ", " + Src(b) + ", vec4(greaterThan(" + Src(a) + ", vec4(0.5))))"); break;
-                case OpCmp: Write(in, "mix(" + Src(c) + ", " + Src(b) + ", vec4(greaterThanEqual(" + Src(a) + ", vec4(0.0))))"); break;
+                case OpCnd: Write(in, "mix(" + Src(c) + ", " + Src(b) + ", greaterThan(" + Src(a) + ", vec4(0.5)))"); break;
+                case OpCmp: Write(in, "mix(" + Src(c) + ", " + Src(b) + ", greaterThanEqual(" + Src(a) + ", vec4(0.0)))"); break;
                 case OpDp2Add: Write(in, "vec4(dot((" + Src(a) + ").xy, (" + Src(b) + ").xy) + (" + Src(c) + ").x)"); break;
                 case OpDsx: Write(in, "dFdx(" + Src(a) + ")"); break;
                 case OpDsy: Write(in, "dFdy(" + Src(a) + ")"); break;
@@ -504,6 +521,10 @@ namespace
                     Write(in, "vec4(" + f + "(" + x + ", " + y + "))");
                     break;
                 }
+
+                case OpTexCoord:
+                    if (s.pixel && s.major == 1 && in.srcCount == 1) Write(in, Src(a));
+                    break;
 
                 case OpTexKill:
                 {
@@ -521,9 +542,7 @@ namespace
                     break;
 
                 case OpIf:
-                    if (a.type == RegConstBool) Line("if (" + BoolName(a.reg) + ") {");
-                    else if (a.type == RegPredicate) Line(std::string("if (p0.") + "xyzw"[a.swizzle & 3] + ") {");
-                    else Line("if ((" + Src(a) + ").x != 0.0) {");
+                    Line("if (" + Condition(a) + ") {");
                     depth++;
                     break;
 
@@ -605,7 +624,7 @@ namespace
 
                 case OpBreak: Line("break;"); break;
                 case OpBreakC: Line("if ((" + Src(a) + ").x " + CompareOp(in.control) + " (" + Src(b) + ").x) break;"); break;
-                case OpBreakP: Line(std::string("if (p0.") + "xyzw"[a.swizzle & 3] + ") break;"); break;
+                case OpBreakP: Line("if (" + Condition(a) + ") break;"); break;
                 case OpRet: Line("return;"); break;
                 default: Line("// op " + std::to_string((int)in.op)); break;
                 }
@@ -758,17 +777,15 @@ namespace
                     }
                 }
 
-                for (uint32_t y = 0; y < 4 && by * 4 + y < h; y++)
+                const uint32_t rows = std::min(4u, h - by * 4), cols = std::min(4u, w - bx * 4);
+                for (uint32_t y = 0; y < rows; y++)
                 {
                     uint8_t* row = out.data() + ((size_t)(by * 4 + y) * w + bx * 4) * 4;
 
-                    for (uint32_t x = 0; x < 4 && bx * 4 + x < w; x++, row += 4)
+                    for (uint32_t x = 0; x < cols; x++, row += 4)
                     {
                         const uint8_t* p = pal[(bits >> ((y * 4 + x) * 2)) & 3];
-                        row[0] = p[0];
-                        row[1] = p[1];
-                        row[2] = p[2];
-                        row[3] = p[3];
+                        std::memcpy(row, p, 4);
 
                         if (format == 16 || format == 17)
                         {
@@ -862,12 +879,14 @@ namespace
         GLint cVs = -1, cPs = -1, iVs = -1, iPs = -1, bVs = -1, bPs = -1;
         GLint bgra = -1, halfPixel = -1, alphaFunc = -1, alphaRef = -1, fogOn = -1, fogColor = -1, pointSize = -1;
         GLint wvp = -1, viewport = -1, posT = -1, stageOps = -1, stageArgs = -1, stageCoord = -1, tfactor = -1, specular = -1;
+        GLint lastBgra = -1, lastPosT = -1;
         int nVs = 0, nPs = 0;
         uint64_t constGen = ~0ull;
         uint32_t lastCid = ~0u;
         uint32_t samplers = 0;
         int samplerType[16] = {};
         std::shared_ptr<Sm3::Shader> keepVs, keepPs;
+        unsigned alphaTaps = 0;
     };
 }
 
@@ -875,7 +894,9 @@ namespace
 struct PcSvga3d::Gl
 {
     bool desktop = true;
-    bool s3tc = false;
+    // Cache the preferred read pair for the RGBA8 framebuffer in this GL context.
+    bool readPairKnown = false, readBgra = false;
+    bool s3tc = false, dxt1 = false, dxt3 = false, dxt5 = false;
     std::thread::id thread;
     GLuint vao = 0, fbo = 0, readFbo = 0;
     std::map<std::pair<const void*, const void*>, Program> programs;
@@ -883,6 +904,7 @@ struct PcSvga3d::Gl
     std::vector<uint8_t> temp;
     uint64_t uploads = 0, compiled = 0, failedLinks = 0;
     bool dumpGlsl = false;
+    bool noCull = false;            // отладка: DIMOBOX_SVGA3D_NOCULL=1 — без отсечения граней
     // что сейчас привязано к FBO и выставлено в GL: лишние вызовы — главная цена draw
     uint32_t fboKey[30] = {};
     bool fboValid = false;
@@ -894,6 +916,22 @@ struct PcSvga3d::Gl
     GLuint boundTex[16] = {};
     GLenum boundTarget[16] = {};
     int activeUnit = -1;
+    // У этого рендера один VAO. GL сохраняет в нём буфер и описание
+    // атрибута даже после выключения соответствующего массива.
+    struct Attribute
+    {
+        GLuint buffer = 0;
+        uint32_t type = 0, stride = 0;
+        uintptr_t offset = 0;
+    } attrs[16];
+    uint32_t enabledAttrs = 0;
+    GLuint arrayBuffer = 0, indexBuffer = 0;
+    void BindArray(GLuint buffer)
+    {
+        if (arrayBuffer == buffer) return;
+        glBindBuffer(GL_ARRAY_BUFFER, buffer);
+        arrayBuffer = buffer;
+    }
 };
 
 
@@ -920,7 +958,10 @@ bool PcSvga3d::GlOn()
                 gl = std::make_shared<Gl>();
                 gl->desktop = desktop;
                 gl->thread = std::this_thread::get_id();
-                gl->s3tc = epoxy_has_gl_extension("GL_EXT_texture_compression_s3tc") || epoxy_has_gl_extension("GL_EXT_texture_compression_dxt1");
+                gl->s3tc = epoxy_has_gl_extension("GL_EXT_texture_compression_s3tc");
+                gl->dxt1 = gl->s3tc || epoxy_has_gl_extension("GL_EXT_texture_compression_dxt1");
+                gl->dxt3 = gl->s3tc || epoxy_has_gl_extension("GL_ANGLE_texture_compression_dxt3");
+                gl->dxt5 = gl->s3tc || epoxy_has_gl_extension("GL_ANGLE_texture_compression_dxt5");
                 glGenVertexArrays(1, &gl->vao);
                 glBindVertexArray(gl->vao);
                 glGenFramebuffers(1, &gl->fbo);
@@ -936,6 +977,11 @@ bool PcSvga3d::GlOn()
                 v = nullptr;
                 _dupenv_s(&v, &len, "DIMOBOX_GLSL");
                 gl->dumpGlsl = v != nullptr;
+                free(v);
+
+                v = nullptr;
+                _dupenv_s(&v, &len, "DIMOBOX_SVGA3D_NOCULL");
+                gl->noCull = v != nullptr;
                 free(v);
 
                 glState = 1;
@@ -996,7 +1042,14 @@ void PcSvga3d::GlForget(Surface& s)
     }
 
     if (s.glTex) glDeleteTextures(1, &s.glTex);
-    if (s.glBuf) glDeleteBuffers(1, &s.glBuf);
+    if (s.glBuf)
+    {
+        // Номера GL могут повторяться сразу после удаления.
+        if (gl->arrayBuffer == s.glBuf) gl->arrayBuffer = 0;
+        if (gl->indexBuffer == s.glBuf) gl->indexBuffer = 0;
+        for (auto& a : gl->attrs) if (a.buffer == s.glBuf) a = {};
+        glDeleteBuffers(1, &s.glBuf);
+    }
     s.glTex = s.glBuf = 0;
 }
 
@@ -1014,7 +1067,7 @@ void PcSvga3d::GlBufferReady(Surface& s)
     if (!s.glBuf)
     {
         glGenBuffers(1, &s.glBuf);
-        glBindBuffer(GL_ARRAY_BUFFER, s.glBuf);
+        gl->BindArray(s.glBuf);
         glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)data.size(), data.data(), GL_DYNAMIC_DRAW);
         s.dirtyLo = ~0ull;
         s.dirtyHi = 0;
@@ -1023,7 +1076,7 @@ void PcSvga3d::GlBufferReady(Surface& s)
 
     if (s.dirtyHi > s.dirtyLo)
     {
-        glBindBuffer(GL_ARRAY_BUFFER, s.glBuf);
+        gl->BindArray(s.glBuf);
         uint64_t hi = std::min<uint64_t>(s.dirtyHi, data.size());
 
         if (hi > s.dirtyLo)
@@ -1084,13 +1137,15 @@ void PcSvga3d::GlTextureReady(Surface& s)
 
             s.imgDirty[i] = 0;
 
-            const Mip& m = s.images[i];
+            Mip& m = s.images[i];
+            m.Alloc();
             GLenum image = cube ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + face : target;
             const uint8_t* src = m.data.data();
             const size_t pixels = (size_t)m.width * m.height * m.depth;
             auto& t = gl->temp;
 
-            if (f.kind == GlFormat::Dxt && gl->s3tc)
+            // На GLES наличие DXT1 не гарантирует DXT3/DXT5.
+            if (f.kind == GlFormat::Dxt && !volume && (s.format == 15 ? gl->dxt1 : s.format <= 17 ? gl->dxt3 : gl->dxt5))
             {
                 GLenum internal = s.format == 15 ? GL_COMPRESSED_RGBA_S3TC_DXT1_EXT : (s.format == 16 || s.format == 17) ? GL_COMPRESSED_RGBA_S3TC_DXT3_EXT : GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
 
@@ -1161,6 +1216,26 @@ void PcSvga3d::GlTextureReady(Surface& s)
                 break;
 
             case GlFormat::Dxt:
+                // S3TC в 2D не означает поддержки объёмных текстур. Распаковываем
+                // по слою, чтобы не держать в памяти ещё и полный объём RGBA.
+                if (volume)
+                {
+                    if (!s.glCreated[i])
+                    {
+                        glTexImage3D(target, (GLint)mip, (GLint)f.internal, (GLsizei)m.width, (GLsizei)m.height,
+                            (GLsizei)m.depth, 0, f.format, f.type, nullptr);
+                        s.glCreated[i] = 1;
+                    }
+                    const size_t layerBytes = (size_t)m.pitch * ((m.height + 3) / 4);
+                    for (uint32_t z = 0; z < m.depth; z++)
+                    {
+                        DecodeDxt(s.format, src + z * layerBytes, m.width, m.height, t);
+                        glTexSubImage3D(target, (GLint)mip, 0, 0, (GLint)z, (GLsizei)m.width, (GLsizei)m.height,
+                            1, f.format, f.type, t.data());
+                    }
+                    gl->uploads++;
+                    continue;
+                }
                 DecodeDxt(s.format, src, m.width, m.height, t);
                 src = t.data();
                 break;
@@ -1308,6 +1383,7 @@ void PcSvga3d::GlSync(uint32_t sid)
         }
 
         m.glNewer = false;
+        m.Alloc();
         const GLenum image = s.glTarget == GL_TEXTURE_CUBE_MAP ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + (GLenum)(i / s.mips) : GL_TEXTURE_2D;
         glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, image, s.glTex, (GLint)(i % s.mips));
         glReadBuffer(GL_COLOR_ATTACHMENT0);
@@ -1315,30 +1391,29 @@ void PcSvga3d::GlSync(uint32_t sid)
         const size_t pixels = (size_t)m.width * m.height;
         auto& t = gl->temp;
 
-        if (f.kind == GlFormat::Rgba8Swap)
+        if (f.kind == GlFormat::Rgba8Swap && pixels <= m.data.size() / 4)
         {
-            // на настольном GL читаем сразу BGRA: без перестановки
-            if (gl->desktop)
+            // GLES only guarantees RGBA/UNSIGNED_BYTE and the pair advertised
+            // for the bound read framebuffer. Query it once, never per draw.
+            if (!gl->desktop && !gl->readPairKnown && f.internal == GL_RGBA8)
             {
-                glReadPixels(0, 0, (GLsizei)m.width, (GLsizei)m.height, GL_BGRA, GL_UNSIGNED_BYTE, m.data.data());
+                GLint format = 0, type = 0;
+                glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, &format);
+                glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_TYPE, &type);
+                gl->readBgra = format == GL_BGRA && type == GL_UNSIGNED_BYTE;
+                gl->readPairKnown = true;
             }
-            else
+            const bool bgra = gl->desktop || (gl->readBgra && f.internal == GL_RGBA8);
+            glReadPixels(0, 0, (GLsizei)m.width, (GLsizei)m.height, bgra ? GL_BGRA : GL_RGBA, GL_UNSIGNED_BYTE, m.data.data());
+            if (!bgra)
             {
-                t.resize(pixels * 4);
-                glReadPixels(0, 0, (GLsizei)m.width, (GLsizei)m.height, GL_RGBA, GL_UNSIGNED_BYTE, t.data());
-
-                for (size_t k = 0; k < pixels; k++)
-                {
-                    uint8_t* d = m.data.data() + k * 4;
-                    const uint8_t* q = t.data() + k * 4;
-                    d[0] = q[2];
-                    d[1] = q[1];
-                    d[2] = q[0];
-                    d[3] = q[3];
-                }
+                // In-place shuffle avoids a second full-size allocation.
+                uint8_t* d = m.data.data();
+                for (size_t k = 0; k < pixels; ++k, d += 4) std::swap(d[0], d[2]);
             }
         }
-        else if (f.kind == GlFormat::From565)
+        else if ((f.kind == GlFormat::From565 || f.kind == GlFormat::From1555 ||
+                  f.kind == GlFormat::From4444) && pixels <= m.data.size() / 2)
         {
             t.resize(pixels * 4);
             glReadPixels(0, 0, (GLsizei)m.width, (GLsizei)m.height, GL_RGBA, GL_UNSIGNED_BYTE, t.data());
@@ -1346,7 +1421,14 @@ void PcSvga3d::GlSync(uint32_t sid)
             for (size_t k = 0; k < pixels; k++)
             {
                 const uint8_t* q = t.data() + k * 4;
-                uint16_t v = (uint16_t)(((q[0] >> 3) << 11) | ((q[1] >> 2) << 5) | (q[2] >> 3));
+                uint16_t v;
+                if (f.kind == GlFormat::From565)
+                    v = (uint16_t)(((q[0] >> 3) << 11) | ((q[1] >> 2) << 5) | (q[2] >> 3));
+                else if (f.kind == GlFormat::From1555)
+                    v = (uint16_t)(((f.alphaOne || q[3] >= 128) ? 0x8000 : 0) |
+                        ((q[0] >> 3) << 10) | ((q[1] >> 3) << 5) | (q[2] >> 3));
+                else
+                    v = (uint16_t)(((q[3] >> 4) << 12) | ((q[0] >> 4) << 8) | ((q[1] >> 4) << 4) | (q[2] >> 4));
                 std::memcpy(m.data.data() + k * 2, &v, 2);
             }
         }
@@ -1387,7 +1469,7 @@ bool PcSvga3d::GlBindTargets(Context& ctx, uint32_t& width, uint32_t& height)
 
             if (it != surfaces.end())
             {
-                if (!it->second.glTex)
+                if (!it->second.glTex || it->second.anyDirty)
                 {
                     ready = false;
                     break;
@@ -1404,7 +1486,7 @@ bool PcSvga3d::GlBindTargets(Context& ctx, uint32_t& width, uint32_t& height)
 
         auto zi0 = surfaces.find(ctx.targets[0].sid);
 
-        if (zi0 != surfaces.end() && !zi0->second.glTex)
+        if (zi0 != surfaces.end() && (!zi0->second.glTex || zi0->second.anyDirty))
         {
             ready = false;
         }
@@ -1420,6 +1502,7 @@ bool PcSvga3d::GlBindTargets(Context& ctx, uint32_t& width, uint32_t& height)
 
     gl->activeUnit = -1;
     std::memset(gl->boundTex, 0, sizeof(gl->boundTex));
+    std::memset(gl->boundTarget, 0, sizeof(gl->boundTarget));
     std::memset(gl->fboKey, 0, sizeof(gl->fboKey));
     gl->fboValid = false;
     glActiveTexture(GL_TEXTURE0 + 15);
@@ -1580,6 +1663,7 @@ bool PcSvga3d::GlBlit(uint32_t ssid, uint32_t sface, uint32_t smip, uint32_t dsi
     glActiveTexture(GL_TEXTURE0 + 15);
     gl->activeUnit = 15;
     gl->boundTex[15] = 0;
+    gl->boundTarget[15] = 0;
     GlTextureReady(si->second);
     GlTextureReady(di->second);
 
@@ -1669,8 +1753,11 @@ PcSvga3d::GlProgramPtr PcSvga3d::GlGetProgram(Context& ctx)
 {
     auto vsIt = ctx.shaders.find((1u << 24) | ctx.vs);
     auto psIt = ctx.shaders.find((2u << 24) | ctx.ps);
-    std::shared_ptr<Sm3::Shader> vs = vsIt != ctx.shaders.end() ? vsIt->second : nullptr;
-    std::shared_ptr<Sm3::Shader> ps = psIt != ctx.shaders.end() ? psIt->second : nullptr;
+    static const std::shared_ptr<Sm3::Shader> none;
+    const auto& vs = vsIt != ctx.shaders.end() ? vsIt->second : none;
+    const auto& ps = psIt != ctx.shaders.end() ? psIt->second : none;
+    if (gl->current && gl->current->keepVs == vs && gl->current->keepPs == ps)
+        return gl->current;
 
     auto key = std::make_pair((const void*)vs.get(), (const void*)ps.get());
     auto found = gl->programs.find(key);
@@ -1682,6 +1769,11 @@ PcSvga3d::GlProgramPtr PcSvga3d::GlGetProgram(Context& ctx)
 
     static const Sm3::Shader empty;
     Translator vsT(vs ? *vs : empty), psT(ps ? *ps : empty);
+
+    if (gl->dumpGlsl && pcTrace)
+    {
+        std::fprintf(pcTrace, "glsl program vs %u ps %u\n", ctx.vs, ctx.ps);
+    }
 
     if (vs) vsT.Run();
     if (ps) psT.Run();
@@ -2009,6 +2101,7 @@ PcSvga3d::GlProgramPtr PcSvga3d::GlGetProgram(Context& ctx)
     glUseProgram(p.prog);
     p.keepVs = vs;
     p.keepPs = ps;
+    p.alphaTaps = (vs && ps) ? Sm3::AlphaFilterTaps(*vs, *ps) : 0;
 
     p.cVs = glGetUniformLocation(p.prog, "CV");
     p.cPs = glGetUniformLocation(p.prog, "C");
@@ -2088,7 +2181,8 @@ void PcSvga3d::GlDraw(const uint32_t* b, uint32_t size)
 
     Program* p = static_cast<Program*>(GlGetProgram(ctx));
 
-    if (gl->current != p)
+    const bool newProgram = gl->current != p;
+    if (newProgram)
     {
         glUseProgram(p->prog);
         gl->current = p;
@@ -2168,7 +2262,7 @@ void PcSvga3d::GlDraw(const uint32_t* b, uint32_t size)
     // обход граней: строка 0 памяти = нижняя строка GL, поэтому «по часовой» D3D — GL_CCW
     glFrontFace(rs[43] == 2 ? GL_CW : GL_CCW);
 
-    if (rs[35] == 2 || rs[35] == 3)
+    if ((rs[35] == 2 || rs[35] == 3) && !gl->noCull)
     {
         glEnable(GL_CULL_FACE);
         glCullFace(rs[35] == 2 ? GL_FRONT : GL_BACK);
@@ -2217,17 +2311,19 @@ void PcSvga3d::GlDraw(const uint32_t* b, uint32_t size)
     }
 
     // ---- переменные ----
-    if (p->halfPixel >= 0) glUniform2f(p->halfPixel, 1.0f / vw, 1.0f / vh);
-    if (p->pointSize >= 0) glUniform1f(p->pointSize, rs[19] ? std::max(AsFloat(rs[19]), 1.0f) : 1.0f);
-    if (p->alphaFunc >= 0) glUniform1i(p->alphaFunc, rs[3] ? (GLint)rs[37] : 0);
-    if (p->alphaRef >= 0) glUniform1f(p->alphaRef, AsFloat(rs[42]));
-
-    if (p->fogOn >= 0)
+    if (newProgram || !sameState)
     {
-        glUniform1i(p->fogOn, rs[6] ? 1 : 0);
-        const uint32_t fc = rs[25];
+        if (p->halfPixel >= 0) glUniform2f(p->halfPixel, 1.0f / vw, 1.0f / vh);
+        if (p->pointSize >= 0) glUniform1f(p->pointSize, rs[19] ? std::max(AsFloat(rs[19]), 1.0f) : 1.0f);
+        if (p->alphaFunc >= 0) glUniform1i(p->alphaFunc, rs[3] ? (GLint)rs[37] : 0);
+        if (p->alphaRef >= 0) glUniform1f(p->alphaRef, AsFloat(rs[42]));
 
-        if (p->fogColor >= 0) glUniform4f(p->fogColor, ((fc >> 16) & 255) / 255.0f, ((fc >> 8) & 255) / 255.0f, (fc & 255) / 255.0f, 1.0f);
+        if (p->fogOn >= 0)
+        {
+            glUniform1i(p->fogOn, rs[6] ? 1 : 0);
+            const uint32_t fc = rs[25];
+            if (p->fogColor >= 0) glUniform4f(p->fogColor, ((fc >> 16) & 255) / 255.0f, ((fc >> 8) & 255) / 255.0f, (fc & 255) / 255.0f, 1.0f);
+        }
     }
 
     // константы
@@ -2263,6 +2359,9 @@ void PcSvga3d::GlDraw(const uint32_t* b, uint32_t size)
 
     GLint ops[16], args[16], coords[4];
     const bool ffp = !p->keepPs;
+    const bool sharedAlpha = Sm3::NeedsSharedAlphaTexture(p->alphaTaps, [&](unsigned s) {
+        return surfaces.count(ctx.ts[s][TsBind]) != 0;
+    });
 
     for (int s = 0; s < 16; s++)
     {
@@ -2271,22 +2370,28 @@ void PcSvga3d::GlDraw(const uint32_t* b, uint32_t size)
             continue;
         }
 
-        const uint32_t* st = ctx.ts[s];
+        const uint32_t* st = ctx.ts[sharedAlpha && unsigned(s) < p->alphaTaps ? 0 : s];
         auto it = surfaces.find(st[TsBind]);
 
-        if (gl->activeUnit != s)
+        // Если привязка, фильтры и адресация сохранились, переключать
+        // активный текстурный блок ради проверки параметров не требуется.
+        auto activate = [&]()
         {
+            if (gl->activeUnit == s) return;
             glActiveTexture(GL_TEXTURE0 + s);
             gl->activeUnit = s;
-        }
+        };
 
         const int kind = p->samplerType[s] ? p->samplerType[s] : 2;
         const GLenum wanted = kind == 3 ? GL_TEXTURE_CUBE_MAP : kind == 4 ? GL_TEXTURE_3D : GL_TEXTURE_2D;
 
         if (it == surfaces.end() || it->second.images.empty())
         {
+            if (!gl->boundTex[s] && gl->boundTarget[s] == wanted) continue;
+            activate();
             glBindTexture(wanted, 0);
             gl->boundTex[s] = 0;
+            gl->boundTarget[s] = wanted;
             continue;
         }
 
@@ -2295,14 +2400,18 @@ void PcSvga3d::GlDraw(const uint32_t* b, uint32_t size)
         // цель рисования как текстура: память не трогаем, текстура и так свежая
         if (!tex.glTex || tex.anyDirty || gl->boundTex[s] != tex.glTex)
         {
+            activate();
             GlTextureReady(tex);
             gl->boundTex[s] = tex.glTex;
+            gl->boundTarget[s] = tex.glTarget;
         }
 
         if (tex.glTarget != wanted)
         {
+            activate();
             glBindTexture(wanted, 0);
             gl->boundTex[s] = 0;
+            gl->boundTarget[s] = wanted;
             continue;
         }
 
@@ -2324,6 +2433,9 @@ void PcSvga3d::GlDraw(const uint32_t* b, uint32_t size)
 
         const GLint au = address(st[TsAddrU]), av = address(st[TsAddrV]), aw = address(st[TsAddrW]);
 
+        if (tex.sMin == mn && tex.sMag == mag && tex.sU == au && tex.sV == av &&
+            (wanted == GL_TEXTURE_2D || tex.sW == aw)) continue;
+        activate();
         if (tex.sMin != mn) { glTexParameteri(wanted, GL_TEXTURE_MIN_FILTER, mn); tex.sMin = mn; }
         if (tex.sMag != mag) { glTexParameteri(wanted, GL_TEXTURE_MAG_FILTER, mag); tex.sMag = mag; }
         if (tex.sU != au) { glTexParameteri(wanted, GL_TEXTURE_WRAP_S, au); tex.sU = au; }
@@ -2451,7 +2563,11 @@ void PcSvga3d::GlDraw(const uint32_t* b, uint32_t size)
             else if (usage == 5 && index < 8) declOf[3 + index] = (int)k;
         }
 
-        if (p->posT >= 0) glUniform1i(p->posT, posT ? 1 : 0);
+        if (p->posT >= 0 && p->lastPosT != (int)posT)
+        {
+            glUniform1i(p->posT, posT ? 1 : 0);
+            p->lastPosT = (int)posT;
+        }
     }
 
     struct TypeInfo { GLint size; GLenum type; GLboolean norm; };
@@ -2485,27 +2601,22 @@ void PcSvga3d::GlDraw(const uint32_t* b, uint32_t size)
         auto is = surfaces.find(isid);
         const bool indexed = is != surfaces.end() && (width == 2 || width == 4);
         bgraMask = 0;
+        uint32_t enabled = 0;
 
         for (int i = 0; i < 16; i++)
         {
-            if (declOf[i] < 0)
-            {
-                glDisableVertexAttribArray((GLuint)i);
-                continue;
-            }
+            if (declOf[i] < 0) continue;
 
             const uint32_t* d = decls + declOf[i] * 9;
             auto s = surfaces.find(d[4]);
 
-            if (s == surfaces.end() || d[0] > 16)
-            {
-                glDisableVertexAttribArray((GLuint)i);
-                continue;
-            }
+            if (s == surfaces.end() || d[0] > 16) continue;
 
             GlBufferReady(s->second);
-            glBindBuffer(GL_ARRAY_BUFFER, s->second.glBuf);
-            glEnableVertexAttribArray((GLuint)i);
+            const GLuint buffer = s->second.glBuf;
+            if (!buffer) continue;
+            enabled |= 1u << i;
+            if (!(gl->enabledAttrs & (1u << i))) glEnableVertexAttribArray((GLuint)i);
 
             const TypeInfo& t = types[d[0]];
             int64_t start = (int64_t)d[5] + (int64_t)rbias * d[6];
@@ -2515,15 +2626,35 @@ void PcSvga3d::GlDraw(const uint32_t* b, uint32_t size)
                 bgraMask |= 1 << i;
             }
 
-            glVertexAttribPointer((GLuint)i, t.size, t.type, t.norm, (GLsizei)d[6], reinterpret_cast<const void*>((intptr_t)std::max<int64_t>(start, 0)));
+            auto& prev = gl->attrs[i];
+            const uintptr_t offset = (uintptr_t)std::max<int64_t>(start, 0);
+            if (prev.buffer != buffer || prev.type != d[0] || prev.stride != d[6] || prev.offset != offset)
+            {
+                gl->BindArray(buffer);
+                glVertexAttribPointer((GLuint)i, t.size, t.type, t.norm, (GLsizei)d[6], reinterpret_cast<const void*>(offset));
+                prev = {buffer, d[0], d[6], offset};
+            }
         }
 
-        if (p->bgra >= 0) glUniform1i(p->bgra, bgraMask);
+        uint32_t removed = gl->enabledAttrs & ~enabled;
+        for (GLuint i = 0; removed; ++i, removed >>= 1)
+            if (removed & 1) glDisableVertexAttribArray(i);
+        gl->enabledAttrs = enabled;
+
+        if (p->bgra >= 0 && p->lastBgra != bgraMask)
+        {
+            glUniform1i(p->bgra, bgraMask);
+            p->lastBgra = bgraMask;
+        }
 
         if (indexed)
         {
             GlBufferReady(is->second);
-            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, is->second.glBuf);
+            if (gl->indexBuffer != is->second.glBuf)
+            {
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, is->second.glBuf);
+                gl->indexBuffer = is->second.glBuf;
+            }
             glDrawElements(mode, verts, width == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT, reinterpret_cast<const void*>((intptr_t)ioff));
         }
         else

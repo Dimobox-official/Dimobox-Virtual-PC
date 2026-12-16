@@ -20,10 +20,61 @@ import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import java.util.Locale
 
-// Перевод строк интерфейса без ресурсов: английский, русский, украинский
+// Перевод строк интерфейса без ресурсов: русский и украинский — в коде,
+// остальные языки — словари assets/lang/<язык>.tsv (английский ключ -> перевод)
 object T {
     private val lang = Locale.getDefault().language
-    fun t(en: String, ru: String, uk: String = ru): String = when (lang) { "ru" -> ru; "uk" -> uk; else -> en }
+    private var table: Map<String, String> = emptyMap()
+    private var patterns: List<Pair<Regex, String>> = emptyList()
+    private val cache = HashMap<String, String>()
+
+    fun init(ctx: Context) {
+        if (lang == "ru" || lang == "uk" || lang == "en") return
+        val map = HashMap<String, String>()
+        val list = ArrayList<Pair<Regex, String>>()
+        try {
+            ctx.assets.open("lang/$lang.tsv").bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    val tab = line.indexOf('\t')
+                    if (tab <= 0) continue
+                    val key = line.substring(0, tab).replace("\\n", "\n")
+                    val value = line.substring(tab + 1).replace("\\n", "\n")
+                    if (key.contains("{0}")) {
+                        // строка с числом: «Video memory: {0} MB» -> шаблон поиска
+                        val re = key.split("{0}").joinToString("(.*?)") { Regex.escape(it) }
+                        list.add(Regex(re, RegexOption.DOT_MATCHES_ALL) to value)
+                    } else {
+                        map[key] = value
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            // нет словаря для этого языка — остаётся английский
+        }
+        table = map
+        patterns = list
+    }
+
+    fun t(en: String, ru: String, uk: String = ru): String = when (lang) {
+        "ru" -> ru
+        "uk" -> uk
+        "en" -> en
+        else -> other(en)
+    }
+
+    private fun other(en: String): String {
+        table[en]?.let { return it }
+        if (patterns.isEmpty()) return en
+        synchronized(cache) { cache[en]?.let { return it } }
+        var result = en
+        for ((re, value) in patterns) {
+            val m = re.matchEntire(en) ?: continue
+            result = value.replace("{0}", m.groupValues[1])
+            break
+        }
+        synchronized(cache) { if (cache.size < 500) cache[en] = result }
+        return result
+    }
 }
 
 // Конструктор формы настроек: секции-карточки, переключатели, ползунки, списки, выбор файлов
@@ -41,7 +92,7 @@ class Form(private val ctx: Context, private var root: LinearLayout) {
 
     fun section(title: String, subtitle: String? = null) {
         val card = MaterialCardView(ctx).apply {
-            radius = 20 * dp
+            radius = ctx.attrDim(R.attr.dbRadius)
             cardElevation = 0f
             setCardBackgroundColor(ctx.attrColor(R.attr.dbCard))
             strokeColor = ctx.attrColor(R.attr.dbCardStroke)

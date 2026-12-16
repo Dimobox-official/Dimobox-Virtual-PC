@@ -17,7 +17,9 @@
 #endif
 
 
+#include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <cstring>
 #include <memory>
@@ -28,6 +30,8 @@ class PcState;
 
 
 class PcMachine;
+
+class PcLapic;
 
 
 // Процессор PC-режима: x86 уровня 486/Pentium (целочисленная часть).
@@ -420,8 +424,15 @@ public:
         uint8_t* host;
     };
 
+    // 2048 страниц (8 МБ): при 512 текстуры, кадр и z-буфер Half-Life не помещались — десятки тысяч откатов блоков JIT
+    // в интерпретатор в секунду. Размер — степень двойки (JIT: ubfx по номеру страницы, writePages сразу за readPages)
+    static const int HostPages = 2048;
     static const int HostPages64 = 4096;    // эксперимент: меньше коллизий прямого отображения (было 1024)
 
+    // 64-битный JIT ARM64: таблица чётности и NZCV -> флаги x86 (как ParityTable в PcJitA64.inc) — вплотную перед
+    // read64: код блоков адресует их от X22 (&read64[0]), а X20 (раньше — указатель на таблицу) хранит RBP гостя
+    alignas(16) uint8_t jitParity[256] = {};
+    uint16_t jitFlagTab[8][16] = {};
     HostPage64 read64[HostPages64] = {};
     HostPage64 write64[HostPages64] = {};
 
@@ -516,7 +527,9 @@ public:
     struct FpuState
     {
         double st[8] = {};          // физические регистры R0..R7
-        uint8_t tag[8] = { 3, 3, 3, 3, 3, 3, 3, 3 };   // 0 — число, 1 — ноль, 2 — особое, 3 — пусто
+        // 3 — пусто, иначе 0 (занято). Класс значения (1 — ноль, 2 — особое) считает только FpuStoreEnv по самому значению:
+        // так JIT не вычисляет его после каждой операции x87 (программная отрисовка Half-Life)
+        uint8_t tag[8] = { 3, 3, 3, 3, 3, 3, 3, 3 };
         uint16_t cw = 0x037F;
         uint16_t sw = 0;            // без поля TOP (оно в top)
         int top = 0;
@@ -602,6 +615,7 @@ public:
 
     // сбросить TLB и кэш выборки (смена CR3, A20, режимов)
     void FlushTlb();
+    void CompatToLong();
 
     // счётчики (dimocli): полные сбросы TLB, из них — записи CR3
     uint64_t tlbFlushes = 0;
@@ -624,6 +638,96 @@ public:
 
     // для BIOS: изменить флаг в FLAGS, сохранённом на стеке обработчиком INT
     void SetStackedFlag(uint32_t flag, bool on);
+
+
+    // ---- SMP: несколько процессоров гостя, каждый в своём потоке хоста ----
+
+    // номер процессора (0 — BSP) и его локальный APIC
+    int cpuIndex = 0;
+    PcLapic* lapic = nullptr;
+
+    // машина с несколькими процессорами: атомарные LOCK, сообщения другим ядрам, блокировка устройств
+    bool smp = false;
+    uint32_t pauseSpins = 0;    // счётчик PAUSE: sched_yield только на каждой 16-й
+
+    // AP ждёт SIPI (после включения и INIT): команд не исполняет
+    bool waitSipi = false;
+
+    // сообщения от других потоков; выполняет сам процессор между порциями команд (SmpDrain)
+    enum SmpKind : uint8_t
+    {
+        SmpCodeWrite = 1,       // запись в [a, a + b) страницы, где у этого процессора блоки JIT
+        SmpWritten,             // память [a, a + b) изменена в обход процессора (DMA): сбросить блоки страниц
+        SmpForgetWrite,         // страница a стала кодом у другого процессора: не писать в неё напрямую
+        SmpFlushHost,           // FlushHostPages
+        SmpFlushTlb,            // FlushTlb
+        SmpInit,                // INIT: сброс и ожидание SIPI
+        SmpSipi,                // SIPI: старт с адреса a << 12 (реальный режим)
+        SmpLive,                // другой процессор запущен: дальше — с барьерами памяти (JIT — заново)
+    };
+
+    struct SmpMsg
+    {
+        uint8_t kind;
+        uint32_t a;
+        uint32_t b;
+    };
+
+    std::mutex smpMutex;
+    std::vector<SmpMsg> smpBox;
+    std::atomic<bool> smpAny{ false };
+
+    void SmpPost(uint8_t kind, uint32_t a = 0, uint32_t b = 0);
+
+    // INIT/SIPI изменили регистры (VT-x: загрузить их в виртуальный процессор)
+    bool smpReload = false;
+
+    // SMP: остальные процессоры уже работают (не ждут SIPI). До этого (BIOS, загрузчик, начало ядра — первые ~70 с
+    // загрузки Win10 на телефоне) барьеры памяти TSO в интерпретаторе и JIT не нужны: смотреть на память некому
+    bool smpLive = false;
+
+    void SmpDrain();
+
+    // из другого потока: выйти из цепочки блоков JIT при первой возможности (сообщение, прерывание)
+    void Kick()
+    {
+        *(volatile uint8_t*)&jitStop = 1;
+        *(volatile int32_t*)&jitBudget = 0;
+    }
+
+    // физические страницы (как у jitCode), где блоки JIT есть у ДРУГИХ процессоров (бит — их номер): запись
+    // туда — только медленным путём, с сообщением владельцу. Пусто при одном процессоре
+    std::vector<uint8_t> jitForeign;
+
+    void JitForeignWrite(uint32_t a, uint32_t size);
+
+    // LOCK-команда интерпретатора (cpus > 1): первое чтение операнда запоминает указатель хоста и значение,
+    // запись делает compare-and-swap; не сошлось — служебный сбой LockRetry: откат и команда заново
+    static const uint8_t LockRetry = 0xFE;
+    bool lockTx = false;
+    uint8_t* lockHost = nullptr;
+    uint64_t lockLin = 0;
+    uint64_t lockOld = 0;
+    uint8_t lockSize = 0;
+
+    uint64_t LockRead(uint64_t lin, int size, bool lin64);
+
+    // отладка (dimocli): LOCK без атомарности (MMIO, стык страниц, невыровненный на ARM), повторы CAS, сообщения
+    uint64_t smpLockSlow = 0, smpLockRetry = 0, smpLockOps = 0, smpMsgs = 0;
+
+    // true — записано атомарно (не сошлось — брошен повтор); false — обычная запись
+    bool LockWrite(uint64_t lin, int size, uint64_t v);
+
+    // биты A/D в записи таблицы страниц: при cpus > 1 — compare-and-swap (только если запись не изменилась,
+    // как у настоящего процессора), иначе изменение записи другим процессором затёрлось бы
+    void PteUpdate(uint64_t address, uint32_t old, uint32_t value);
+
+    // указатель хоста на операнд атомарной операции (права на запись проверены); nullptr — MMIO или стык страниц
+    uint8_t* LockPtr(uint64_t lin, int size, bool lin64);
+
+    // CMPXCHG8B/16B атомарно (cpus > 1): false — операнд не в ОЗУ, делать обычным путём
+    bool LockCmpxchg8(uint64_t lin, bool lin64, uint64_t expect, uint64_t value, uint64_t& old);
+    bool LockCmpxchg16(uint64_t lin, const uint64_t expect[2], const uint64_t value[2], uint64_t old[2]);
 
 
 private:
@@ -743,7 +847,6 @@ private:
         uint8_t* host;
     };
 
-    static const int HostPages = 512;
 
     HostPage readPages[HostPages] = {};
     HostPage writePages[HostPages] = {};
@@ -785,6 +888,8 @@ private:
 
         uint32_t lin = SegCheck(s, off, 1, false);
 
+        if (lockTx) return (uint8_t)LockRead(lin, 1, false);
+
         if (uint8_t* p = HostPtr(readPages, lin))
         {
             return *p;
@@ -801,6 +906,8 @@ private:
         }
 
         uint32_t lin = SegCheck(s, off, 2, false);
+
+        if (lockTx) return (uint16_t)LockRead(lin, 2, false);
 
         if ((lin & 0xFFF) != 0xFFF)
         {
@@ -823,6 +930,8 @@ private:
         }
 
         uint32_t lin = SegCheck(s, off, 4, false);
+
+        if (lockTx) return (uint32_t)LockRead(lin, 4, false);
 
         if ((lin & 0xFFF) <= 0xFFC)
         {
@@ -847,6 +956,8 @@ private:
 
         uint32_t lin = SegCheck(s, off, 1, true);
 
+        if (lockTx && LockWrite(lin, 1, v)) return;
+
         if (uint8_t* p = HostPtr(writePages, lin))
         {
             *p = v;
@@ -865,6 +976,8 @@ private:
         }
 
         uint32_t lin = SegCheck(s, off, 2, true);
+
+        if (lockTx && LockWrite(lin, 2, v)) return;
 
         if ((lin & 0xFFF) != 0xFFF)
         {
@@ -887,6 +1000,8 @@ private:
         }
 
         uint32_t lin = SegCheck(s, off, 4, true);
+
+        if (lockTx && LockWrite(lin, 4, v)) return;
 
         if ((lin & 0xFFF) <= 0xFFC)
         {
@@ -1094,6 +1209,30 @@ public:
     bool LowerHalfEmpty(uint64_t cr3Value) const;
     bool Cr3SwitchKeepsUser(uint64_t oldCr3, uint64_t newCr3);
 
+    // Эпоха пользовательских блоков JIT своя у каждого процесса (по CR3). Windows меняет CR3 сотни раз в секунду;
+    // раньше каждая смена старила все ячейки быстрых переходов, и при возврате в игру каждый горячий блок шёл через
+    // диспетчер (HL2 на телефоне: 263 тыс. раз в секунду). Теперь при возврате в тот же CR3 с той же нижней половиной
+    // PML4 (снимок при уходе) эпоха прежняя. Сохраняется только эпоха кода; TLB данных сбрасывается, как раньше.
+    // Код по старому физическому адресу безопасен: запись в страницу кода сбрасывает блоки (JitInvalidatePage),
+    // INVLPG чистит ячейки своей страницы. Отладка: DIMOBOX_NOUSEREPOCH=1 — старое поведение
+    static const int UserEpochSlots = 8;
+    struct UserEpochSlot
+    {
+        uint64_t cr3;           // физический адрес PML4 (0 — пусто)
+        uint32_t epoch;
+        uint32_t age;
+        uint64_t pml4[256];     // нижняя половина PML4 в момент ухода из процесса
+    };
+    UserEpochSlot userEpochSlots[UserEpochSlots] = {};
+    uint32_t userEpochNext = 1;     // последняя выданная эпоха (новые всегда больше всех прежних)
+    uint32_t userEpochClock = 0;
+    uint64_t userEpochCr3 = 0;      // CR3, к которому относится текущая jitUserEpoch (0 — ни к какому)
+    uint64_t userEpochKept = 0;     // отладка: сколько смен CR3 вернули прежнюю эпоху
+    uint32_t NewUserEpoch() { userEpochCr3 = 0; return ++userEpochNext; }
+    // сброс блоков, TLB, запись в код: все запомненные эпохи недействительны, текущая — новая
+    void ForgetUserEpochs();
+    uint32_t UserEpochForCr3(uint64_t newCr3);
+
     // ячейка таблицы быстрых переходов: 1024 группы по страницам x 16 (INVLPG гасит только группу своей страницы)
     // 4096 групп страниц по 64 ячейки (16 на страницу было мало: точки входа одной страницы вытесняли друг друга)
     // jitFastPageBits — сколько бит номера страницы в индексе (12 — 4096 групп, 32 МБ; меньше — таблица компактнее:
@@ -1158,6 +1297,7 @@ public:
     uint32_t jitArgVal = 0;
     uint32_t jitArgBytes = 0;
     static uint32_t PC_JITABI JitSlowStore(PcCpu* c);
+    static uint32_t PC_JITABI JitZeroLoop(PcCpu* c);     // цикл обнуления страниц Windows x64 разом (PcJit.cpp)
 
     // команда x87 из блока ARM64 без общего интерпретатора: jitArgVal = код | modrm << 8, jitArgLin — смещение
     // операнда (сегмент плоский), jitArgBytes — номер сегмента. 0 — готово, 1 — сбой (jitFault)
@@ -1175,6 +1315,12 @@ public:
         if (page < jitCode.size() && jitCode[page] == 1)
         {
             JitCodeWrite(a, size);
+        }
+
+        // блоки других процессоров (только при cpus > 1)
+        if (page < jitForeign.size() && jitForeign[page])
+        {
+            JitForeignWrite(a, size);
         }
     }
 
@@ -1225,6 +1371,7 @@ private:
 
     uint8_t* JitCompile(uint32_t startEip, uint32_t lin, const uint8_t* code, uint32_t sig);
     uint8_t* JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* code);
+    uint8_t* JitCompileSeg(uint32_t startEip, uint32_t lin, const uint8_t* code, uint32_t sig);   // ARM64: 16-битный и сегментный код
 
     // страница кода в кэш выборки 64-битного режима (без сдвига RIP); сбой — исключение
     void FillFetch64(uint64_t rip);

@@ -10,6 +10,7 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <sys/uio.h>
+#include <dlfcn.h>
 #endif
 
 #include <atomic>
@@ -45,6 +46,25 @@ extern "C"
 extern "C" void epoxy_dimobox_init(void);      // libepoxy (третья сторона, своя правка): без конструктора статической сборки
 #endif
 
+
+#include <cstdarg>
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
+
+// сообщения 3D: stderr (dimocli, ПК) и logcat (приложение Android, там stderr никуда не идёт)
+static void VirglLog(const char* fmt, ...)
+{
+    va_list a;
+    va_start(a, fmt);
+    std::vfprintf(stderr, fmt, a);
+    va_end(a);
+#if defined(__ANDROID__)
+    va_start(a, fmt);
+    __android_log_vprint(ANDROID_LOG_INFO, "Dimobox", fmt, a);
+    va_end(a);
+#endif
+}
 
 namespace
 {
@@ -155,6 +175,63 @@ namespace
 
     const int HostGlFlags = 0;           // OpenGL ядра
 #else
+    // функции EGL: системные (GLES телефона) или из своей сборки Mesa — Zink (OpenGL поверх Vulkan Turnip).
+    // Zink включает приложение: грузит Turnip, кладёт в окружение DIMOBOX_ZINK_EGL/GLES (пути к Mesa) и
+    // DIMOBOX_VK_GIPA/GDPA (входы Vulkan). Те же пути берёт libepoxy (dispatch_common.c), поэтому GL идёт туда же.
+    struct EglApi
+    {
+        decltype(&eglGetDisplay) GetDisplay = eglGetDisplay;
+        decltype(&eglInitialize) Initialize = eglInitialize;
+        decltype(&eglBindAPI) BindAPI = eglBindAPI;
+        decltype(&eglChooseConfig) ChooseConfig = eglChooseConfig;
+        decltype(&eglCreatePbufferSurface) CreatePbufferSurface = eglCreatePbufferSurface;
+        decltype(&eglCreateContext) CreateContext = eglCreateContext;
+        decltype(&eglDestroyContext) DestroyContext = eglDestroyContext;
+        decltype(&eglMakeCurrent) MakeCurrent = eglMakeCurrent;
+        decltype(&eglGetCurrentContext) GetCurrentContext = eglGetCurrentContext;
+        decltype(&eglQueryString) QueryString = eglQueryString;
+        bool zink = false;
+
+        template <typename T> static bool Sym(void* lib, const char* name, T& f)
+        {
+            void* p = dlsym(lib, name);
+            if (p) f = (T)p;
+            return p != nullptr;
+        }
+
+        // Mesa из DIMOBOX_ZINK_EGL; при ошибке остаются системные функции
+        void Load()
+        {
+            const char* path = std::getenv("DIMOBOX_ZINK_EGL");
+            if (!path || !*path) return;
+
+            void* lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+            if (!lib)
+            {
+                VirglLog("virgl: zink: %s\n", dlerror());
+                return;
+            }
+
+            EglApi m;
+            bool ok = Sym(lib, "eglGetDisplay", m.GetDisplay) && Sym(lib, "eglInitialize", m.Initialize) &&
+                Sym(lib, "eglBindAPI", m.BindAPI) && Sym(lib, "eglChooseConfig", m.ChooseConfig) &&
+                Sym(lib, "eglCreatePbufferSurface", m.CreatePbufferSurface) && Sym(lib, "eglCreateContext", m.CreateContext) &&
+                Sym(lib, "eglDestroyContext", m.DestroyContext) && Sym(lib, "eglMakeCurrent", m.MakeCurrent) &&
+                Sym(lib, "eglGetCurrentContext", m.GetCurrentContext) && Sym(lib, "eglQueryString", m.QueryString);
+
+            if (!ok)
+            {
+                VirglLog("virgl: zink: no EGL functions in %s\n", path);
+                return;
+            }
+
+            *this = m;
+            zink = true;
+        }
+    };
+
+    EglApi gApi;
+
     // контексты EGL для virglrenderer: общий (ctx 0) и по одному на контекст гостя; поверхность — pbuffer 1x1
     struct Egl
     {
@@ -166,43 +243,81 @@ namespace
 
         bool Init()
         {
-            display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+            gApi.Load();
 
-            if (display == EGL_NO_DISPLAY || !eglInitialize(display, nullptr, nullptr))
+            if (gApi.zink && !std::getenv("MESA_LOADER_DRIVER_OVERRIDE"))
+            {
+                setenv("MESA_LOADER_DRIVER_OVERRIDE", "zink", 1);
+            }
+
+            if (InitApi())
+            {
+                return true;
+            }
+
+            if (!gApi.zink)
             {
                 return false;
             }
 
-            eglBindAPI(EGL_OPENGL_ES_API);
+            // Zink не поднялся — GLES телефона (libepoxy берёт системные библиотеки, если путей нет)
+            VirglLog("virgl: zink failed, system GLES used\n");
+            unsetenv("DIMOBOX_ZINK_EGL");
+            unsetenv("DIMOBOX_ZINK_GLES");
+            gApi = EglApi();
+            display = EGL_NO_DISPLAY;
+            config = nullptr;
+            surface = EGL_NO_SURFACE;
+            base = EGL_NO_CONTEXT;
+            return InitApi();
+        }
+
+        bool InitApi()
+        {
+            display = gApi.GetDisplay(EGL_DEFAULT_DISPLAY);
+
+            if (display == EGL_NO_DISPLAY || !gApi.Initialize(display, nullptr, nullptr))
+            {
+                VirglLog("virgl: eglInitialize failed%s\n", gApi.zink ? " (zink)" : "");
+                return false;
+            }
+
+            if (gApi.zink)
+            {
+                const char* v = gApi.QueryString(display, EGL_VENDOR);
+                VirglLog("virgl: EGL %s (zink)\n", v ? v : "?");
+            }
+
+            gApi.BindAPI(EGL_OPENGL_ES_API);
 
             const EGLint attrs[] = { EGL_RENDERABLE_TYPE, 0x40 /* EGL_OPENGL_ES3_BIT */, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
                 EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE };
             EGLint count = 0;
 
-            if (!eglChooseConfig(display, attrs, &config, 1, &count) || count < 1)
+            if (!gApi.ChooseConfig(display, attrs, &config, 1, &count) || count < 1)
             {
                 return false;
             }
 
             const EGLint pb[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
-            surface = eglCreatePbufferSurface(display, config, pb);
+            surface = gApi.CreatePbufferSurface(display, config, pb);
 
             // самая новая версия GLES, которую даёт драйвер (virgl выбирает возможности по ней)
             for (int mi = 2; mi >= 0 && base == EGL_NO_CONTEXT; mi--)
             {
                 const EGLint ca[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, mi, EGL_NONE };
-                base = eglCreateContext(display, config, EGL_NO_CONTEXT, ca);
+                base = gApi.CreateContext(display, config, EGL_NO_CONTEXT, ca);
                 minor = mi;
             }
 
-            return base != EGL_NO_CONTEXT && surface != EGL_NO_SURFACE && eglMakeCurrent(display, surface, surface, base);
+            return base != EGL_NO_CONTEXT && surface != EGL_NO_SURFACE && gApi.MakeCurrent(display, surface, surface, base);
         }
 
-        void MakeBase() { eglMakeCurrent(display, surface, surface, base); }
+        void MakeBase() { gApi.MakeCurrent(display, surface, surface, base); }
 
         // контекст GL «текущий» только в одном потоке: после настройки отпускаем, поток машины берёт его сам
-        bool IsCurrent() const { return eglGetCurrentContext() != EGL_NO_CONTEXT; }
-        void Release() { eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT); }
+        bool IsCurrent() const { return gApi.GetCurrentContext() != EGL_NO_CONTEXT; }
+        void Release() { gApi.MakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT); }
     };
 
     Egl gEgl;
@@ -216,19 +331,19 @@ namespace
     virgl_renderer_gl_context CreateContext(void*, int, struct virgl_renderer_gl_ctx_param* param)
     {
         const EGLint ca[] = { EGL_CONTEXT_MAJOR_VERSION, param->major_ver, EGL_CONTEXT_MINOR_VERSION, param->minor_ver, EGL_NONE };
-        EGLContext c = eglCreateContext(gEgl.display, gEgl.config, param->shared ? gEgl.base : EGL_NO_CONTEXT, ca);
+        EGLContext c = gApi.CreateContext(gEgl.display, gEgl.config, param->shared ? gEgl.base : EGL_NO_CONTEXT, ca);
 
         return c == EGL_NO_CONTEXT ? nullptr : (virgl_renderer_gl_context)c;
     }
 
     void DestroyContext(void*, virgl_renderer_gl_context ctx)
     {
-        eglDestroyContext(gEgl.display, (EGLContext)ctx);
+        gApi.DestroyContext(gEgl.display, (EGLContext)ctx);
     }
 
     int MakeCurrent(void*, int, virgl_renderer_gl_context ctx)
     {
-        return eglMakeCurrent(gEgl.display, gEgl.surface, gEgl.surface, (EGLContext)ctx) ? 0 : -1;
+        return gApi.MakeCurrent(gEgl.display, gEgl.surface, gEgl.surface, (EGLContext)ctx) ? 0 : -1;
     }
 
     const int HostGlFlags = VIRGL_RENDERER_USE_GLES;
@@ -448,7 +563,7 @@ std::unique_ptr<PcGpu3d> PcCreateGpu3d()
         // сообщения библиотеки — в stderr (dimocli) / logcat
         virgl_set_log_callback([](enum virgl_log_level_flags level, const char* message, void*)
         {
-            if (level >= VIRGL_LOG_LEVEL_WARNING) std::fprintf(stderr, "virgl: %s", message);
+            if (level >= VIRGL_LOG_LEVEL_WARNING) VirglLog("virgl: %s", message);
         }, nullptr, nullptr);
 
 #if defined(_WIN32)
@@ -461,10 +576,10 @@ std::unique_ptr<PcGpu3d> PcCreateGpu3d()
             int rc = virgl_renderer_init(&gEgl, HostGlFlags, &gCallbacks);     // cookie не может быть nullptr
             ok = rc == 0;
 
-            if (!ok) std::fprintf(stderr, "virgl: init error %d\n", rc);
+            if (!ok) VirglLog("virgl: init error %d\n", rc);
         }
 
-        std::fprintf(stderr, "virgl: %s (GL %d.%d)\n", ok ? "ready" : "unavailable", gEgl.major, gEgl.minor);
+        VirglLog("virgl: %s (GL %d.%d)\n", ok ? "ready" : "unavailable", gEgl.major, gEgl.minor);
     }
 
     if (!ok)

@@ -127,6 +127,9 @@ public:
     // слой в пикселях окна (чёткий при любом масштабе): у нижнего края, выдвинут на shown точек, alpha — прозрачность
     void SetOverlayHd(const uint32_t* pixels, int w, int h, int shown, uint8_t alpha);
 
+    // строки CRT поверх кадра: каждая вторая строка вывода затемнена (эффект старого монитора)
+    void SetCrtLines(bool on);
+
     // размер окна в точках вывода и указатель в них же (false — указатель вне окна или мышь захвачена)
     void OutputSize(int& w, int& h) const;
 
@@ -185,6 +188,10 @@ private:
     int dock = 0;
     int overlayHdShown = 0;
     uint8_t overlayAlpha = 255;
+
+    bool crtLines = false;
+    SDL_Texture* scanlines = nullptr;
+    int scanlinesHeight = 0;
 
     Uint8 colorR = 0;
     Uint8 colorG = 255;

@@ -52,7 +52,7 @@ object ForeignControls {
 
     private fun label(codes: List<Int>): String = codes.joinToString("+") { code ->
         when (code) {
-            PcKeys.MOUSE_LEFT -> "ЛКМ"; PcKeys.MOUSE_RIGHT -> "ПКМ"; PcKeys.MOUSE_MIDDLE -> "СКМ"
+            PcKeys.MOUSE_LEFT -> T.t("LMB", "ЛКМ", "ЛКМ"); PcKeys.MOUSE_RIGHT -> T.t("RMB", "ПКМ", "ПКМ"); PcKeys.MOUSE_MIDDLE -> T.t("MMB", "СКМ", "СКМ")
             PcKeys.WHEEL_UP -> "▲"; PcKeys.WHEEL_DOWN -> "▼"
             else -> PcKeys.all.firstOrNull { it.second == code }?.first ?: "?"
         }

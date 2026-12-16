@@ -28,6 +28,9 @@ namespace Lang
     // перевод в UTF-8 (или исходная строка)
     const char* Tr(const char* english);
 
+    // строка интерфейса целиком или по частям (известное начало и конец вокруг имени файла, числа)
+    std::string TrText(const std::string& text);
+
     // перевод для Win32 (менеджер): & и «\tКлавиши» сохраняются по смыслу; указатель живёт до конца программы
     const wchar_t* TrW(const wchar_t* english);
 
@@ -39,4 +42,6 @@ namespace Lang
 
     // шрифт 8 x height: CP437, а для русского и украинского — с кириллицей (из шрифта Windows)
     const uint8_t* ScreenFont(int height);
+    // самопроверка шрифта экрана: число строк, где буквы стали «?» (список — в report)
+    int CheckScreenText(std::string* report);
 }

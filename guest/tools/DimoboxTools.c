@@ -1,11 +1,11 @@
 // Гостевые дополнения Dimobox: синхронизация часов (после восстановления снимка) и размер экрана.
-// Определяет систему и ставит подходящий видеодрайвер с диска (папки DRIVERS и WIN9X).
+// Use the separate DRIVERS.EXE for device and OS specific packages.
 // Одна 32-битная программа без CRT для Windows 95 … 11:
 //   DimoboxTools.exe            — установка (копия в папку Windows, служба на NT, автозапуск на 9x)
 //   DimoboxTools.exe /uninstall — удаление
 //   /service — служба NT (часы), /display — сеанс пользователя NT (экран), /run — Win9x (часы и экран)
 // Связь с эмулятором — служебный порт 5658h (IN EAX, DX; EAX = 'VMXh'), см. PcCpu::Backdoor.
-// Сборка: guest/tools/build.cmd
+// Сборка через guest/tools/build-legacy.ps1 с WDK 7.1.
 
 #include <windows.h>
 #include <shellapi.h>
@@ -309,318 +309,7 @@ static void WINAPI ServiceMain(DWORD argc, LPSTR* argv)
 static int IsNt(void);
 static void Append(char* d, const char* s);
 
-typedef BOOL(WINAPI* IsWow64Fn)(HANDLE, PBOOL);
-
-// выполнить и дождаться (скрытое окно); код выхода или -1
-static DWORD RunWait(char* line)
-{
-    STARTUPINFOA si;
-    PROCESS_INFORMATION pi;
-    DWORD code = (DWORD)-1;
-
-    memset(&si, 0, sizeof(si));
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-
-    if (CreateProcessA(0, line, 0, 0, FALSE, 0, 0, 0, &si, &pi))
-    {
-        WaitForSingleObject(pi.hProcess, 120000);
-        GetExitCodeProcess(pi.hProcess, &code);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-    }
-
-    return code;
-}
-
-static int Exists(const char* path)
-{
-    return GetFileAttributesA(path) != 0xFFFFFFFFu;
-}
-
-// Подобрать драйвер под систему и видеокарту ВМ. silent — без сообщений (вызов с /driver)
-//   Win9x                       — WIN9X (всегда, разрешения и 32 бита; ставится вручную: инструкция на диске)
-//   XP, 2000 + VMware SVGA      — DRIVERS\XDDM32 / XDDM64, если есть на диске (без 3D)
-//   Vista … 11 + VMware SVGA 3D — DRIVERS\VM3D32 / VM3D64 через pnputil
-static const WCHAR* InstallDriver(int silent)
-{
-    static const WCHAR* none = L"";
-    char dir[MAX_PATH], inf[MAX_PATH], tool[MAX_PATH], line[MAX_PATH * 3];
-    DWORD a = 0, b = 0, c = 0, version = GetVersion();
-    int major = version & 0xFF;
-    BOOL wow = FALSE;
-    IsWow64Fn isWow = (IsWow64Fn)GetProcAddress(GetModuleHandleA("kernel32.dll"), "IsWow64Process");
-    char* slash = dir;
-    char* s;
-
-    (void)silent;
-    GetModuleFileNameA(0, dir, MAX_PATH);
-
-    for (s = dir; *s; s++)
-    {
-        if (*s == '\\')
-        {
-            slash = s;
-        }
-    }
-
-    *slash = 0;
-
-    if (isWow)
-    {
-        isWow(GetCurrentProcess(), &wow);
-    }
-
-    if (!IsNt())
-    {
-        return L"\n\nВидео: для Windows 95/98/ME поставьте драйвер из папки WIN9X на этом диске (инструкция — README_RU.txt).";
-    }
-
-    // видеокарта VMware SVGA у этой ВМ? (команда GETVERSION: в EBX магия)
-    Query(10, &a, &b, &c);
-
-    if (b != 0x564D5868u)
-    {
-        return L"\n\nВидео: 3D работает с видеокартой «VMware SVGA 3D»: выберите её в настройках ВМ и запустите установку ещё раз.";
-    }
-
-    lstrcpyA(inf, dir);
-
-    if (major >= 6)
-    {
-        Append(inf, wow ? "\\DRIVERS\\VM3D64\\vm3d.inf" : "\\DRIVERS\\VM3D32\\vm3d.inf");
-    }
-    else
-    {
-        Append(inf, wow ? "\\DRIVERS\\XDDM64\\vmx_svga.inf" : "\\DRIVERS\\XDDM32\\vmx_svga.inf");
-    }
-
-    if (!Exists(inf))
-    {
-        return major >= 6 ? L"\n\nВидео: на этом диске нет драйвера 3D для вашей системы." :
-            L"\n\nВидео: драйвера для этой версии Windows на диске нет.";
-    }
-
-    // XP, 2000: установщик устройств Windows (newdev.dll) сразу заменит драйвер видеокарты
-    if (major < 6)
-    {
-        typedef BOOL(WINAPI* UpdateFn)(HWND, LPCSTR, LPCSTR, DWORD, PBOOL);
-        static const char* const ids[] = { "PCI\\VEN_15AD&DEV_0405&SUBSYS_040515AD&REV_00", "PCI\\VEN_15AD&DEV_0405&SUBSYS_00000000&REV_00", "PCI\\VEN_15AD&DEV_0405" };
-        HMODULE newdev = LoadLibraryA("newdev.dll");
-        UpdateFn update = newdev ? (UpdateFn)GetProcAddress(newdev, "UpdateDriverForPlugAndPlayDevicesA") : 0;
-        BOOL reboot = FALSE;
-        int i;
-
-        for (i = 0; update && i < 3; i++)
-        {
-            if (update(0, ids[i], inf, 1 /* INSTALLFLAG_FORCE */, &reboot))
-            {
-                return L"\n\nВидеодрайвер установлен. Перезагрузите машину, чтобы включить 3D.";
-            }
-        }
-
-        return L"\n\nВидеодрайвер поставить не удалось: обновите драйвер видеокарты вручную из папки DRIVERS\\XDDM32 на этом диске.";
-    }
-
-    // 32-битная программа в 64-битной Windows: настоящий pnputil лежит в Sysnative
-    GetWindowsDirectoryA(tool, MAX_PATH);
-    Append(tool, wow ? "\\Sysnative\\pnputil.exe" : "\\System32\\pnputil.exe");
-
-    line[0] = '"';
-    line[1] = 0;
-    Append(line, tool);
-    Append(line, "\" -i -a \"");
-    Append(line, inf);
-    Append(line, "\"");
-
-    return RunWait(line) == 0 ? L"\n\nВидеодрайвер установлен. Перезагрузите машину, чтобы включить 3D." :
-        L"\n\nВидеодрайвер поставить не удалось: обновите драйвер видеокарты вручную из папки DRIVERS на этом диске.";
-}
-
-// ---- ускорение Windows в машине (спрашивается при установке, или DimoboxTools.exe /optimize) ----
-// Один виртуальный процессор: фоновая работа Windows (индексация, Superfetch, телеметрия, антивирус, плановые задачи)
-// минутами занимает его целиком — на телефоне из-за неё тормозят Пуск и Проводник. TabletInputService НЕ трогать: сенсор.
-
-typedef BOOL(WINAPI* ChangeServiceConfigFn)(SC_HANDLE, DWORD, DWORD, DWORD, LPCSTR, LPCSTR, LPDWORD, LPCSTR, LPCSTR, LPCSTR, LPCSTR);
-
-static void DisableServices(void)
-{
-    static const char* const names[] = { "SysMain", "WSearch", "DiagTrack", "dmwappushservice", "WerSvc", "MapsBroker", "TrkWks",
-        "WMPNetworkSvc", "RemoteRegistry", "PcaSvc", "DPS", "WdiServiceHost", "WdiSystemHost", "wscsvc", "XblAuthManager", "XblGameSave",
-        "XboxNetApiSvc", "XboxGipSvc", "RetailDemo", "lfsvc", "WbioSrvc", "Fax", "ERSvc", "Browser", "srservice", "helpsvc", 0 };
-    SC_HANDLE scm = ((OpenSCManagerFn)Api("OpenSCManagerA"))(0, 0, SC_MANAGER_ALL_ACCESS);
-    ChangeServiceConfigFn change = (ChangeServiceConfigFn)Api("ChangeServiceConfigA");
-    int i;
-
-    if (!scm)
-    {
-        return;
-    }
-
-    for (i = 0; names[i]; i++)
-    {
-        SC_HANDLE svc = ((OpenServiceFn)Api("OpenServiceA"))(scm, names[i], SERVICE_ALL_ACCESS);
-
-        if (svc)
-        {
-            SERVICE_STATUS st;
-
-            change(svc, SERVICE_NO_CHANGE, SERVICE_DISABLED, SERVICE_NO_CHANGE, 0, 0, 0, 0, 0, 0, 0);
-            ((ControlServiceFn)Api("ControlService"))(svc, SERVICE_CONTROL_STOP, &st);
-            ((CloseServiceHandleFn)Api("CloseServiceHandle"))(svc);
-        }
-    }
-
-    ((CloseServiceHandleFn)Api("CloseServiceHandle"))(scm);
-}
-
-// 32-битная программа в 64-битной Windows: настоящая ветка реестра (KEY_WOW64_64KEY) и настоящие программы (Sysnative)
-static void RegDword(HKEY root, const char* path, const char* name, DWORD value)
-{
-    HKEY key;
-
-    if (RegCreateKeyExA(root, path, 0, 0, 0, KEY_SET_VALUE | 0x100, 0, &key, 0) == ERROR_SUCCESS)
-    {
-        RegSetValueExA(key, name, 0, REG_DWORD, (const BYTE*)&value, 4);
-        RegCloseKey(key);
-    }
-}
-
-static void RegText(HKEY root, const char* path, const char* name, const char* value)
-{
-    HKEY key;
-
-    if (RegCreateKeyExA(root, path, 0, 0, 0, KEY_SET_VALUE | 0x100, 0, &key, 0) == ERROR_SUCCESS)
-    {
-        RegSetValueExA(key, name, 0, REG_SZ, (const BYTE*)value, lstrlenA(value) + 1);
-        RegCloseKey(key);
-    }
-}
-
-static void Tool(const char* program, const char* args)
-{
-    char line[MAX_PATH * 2];
-    BOOL wow = FALSE;
-    IsWow64Fn isWow = (IsWow64Fn)GetProcAddress(GetModuleHandleA("kernel32.dll"), "IsWow64Process");
-
-    if (isWow)
-    {
-        isWow(GetCurrentProcess(), &wow);
-    }
-
-    GetWindowsDirectoryA(line, MAX_PATH);
-    Append(line, wow ? "\\Sysnative\\" : "\\System32\\");
-    Append(line, program);
-    Append(line, " ");
-    Append(line, args);
-    RunWait(line);
-}
-
-static void Optimize(void)
-{
-    static const char* const tasks[] = {
-        "\\Microsoft\\Windows\\Defrag\\ScheduledDefrag",
-        "\\Microsoft\\Windows\\Application Experience\\Microsoft Compatibility Appraiser",
-        "\\Microsoft\\Windows\\Application Experience\\ProgramDataUpdater",
-        "\\Microsoft\\Windows\\Application Experience\\StartupAppTask",
-        "\\Microsoft\\Windows\\Autochk\\Proxy",
-        "\\Microsoft\\Windows\\Customer Experience Improvement Program\\Consolidator",
-        "\\Microsoft\\Windows\\Customer Experience Improvement Program\\UsbCeip",
-        "\\Microsoft\\Windows\\Customer Experience Improvement Program\\KernelCeipTask",
-        "\\Microsoft\\Windows\\DiskDiagnostic\\Microsoft-Windows-DiskDiagnosticDataCollector",
-        "\\Microsoft\\Windows\\Maintenance\\WinSAT",
-        "\\Microsoft\\Windows\\Windows Error Reporting\\QueueReporting",
-        "\\Microsoft\\Windows\\Windows Defender\\Windows Defender Scheduled Scan",
-        "\\Microsoft\\Windows\\Windows Defender\\Windows Defender Cache Maintenance",
-        "\\Microsoft\\Windows\\Windows Defender\\Windows Defender Cleanup",
-        "\\Microsoft\\Windows\\Windows Defender\\Windows Defender Verification",
-        0 };
-    static const char mm[] = "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters";
-    static const char adv[] = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced";
-    static const char desk[] = "Control Panel\\Desktop";
-    int i;
-    int major = GetVersion() & 0xFF;
-    ANIMATIONINFO anim;
-    HKEY key;
-    static const BYTE mask[8] = { 0x90, 0x12, 0x01, 0x80, 0x10, 0x00, 0x00, 0x00 };   // эффекты: только необходимое
-
-    // оформление — и для текущего пользователя сразу, и в реестре
-    anim.cbSize = sizeof(anim);
-    anim.iMinAnimate = 0;
-    SystemParametersInfoA(SPI_SETANIMATION, sizeof(anim), &anim, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
-    SystemParametersInfoA(SPI_SETDRAGFULLWINDOWS, 0, 0, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
-    SystemParametersInfoA(SPI_SETMENUSHOWDELAY, 0, 0, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
-    SystemParametersInfoA(0x1003 /* SPI_SETMENUANIMATION */, 0, 0, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
-    SystemParametersInfoA(0x1005 /* SPI_SETCOMBOBOXANIMATION */, 0, 0, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
-    SystemParametersInfoA(0x1007 /* SPI_SETLISTBOXSMOOTHSCROLLING */, 0, 0, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
-    SystemParametersInfoA(0x1015 /* SPI_SETSELECTIONFADE */, 0, 0, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
-    SystemParametersInfoA(0x1017 /* SPI_SETTOOLTIPANIMATION */, 0, 0, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
-    RegText(HKEY_CURRENT_USER, desk, "MenuShowDelay", "0");
-    RegText(HKEY_CURRENT_USER, desk, "DragFullWindows", "0");
-    RegText(HKEY_CURRENT_USER, "Control Panel\\Desktop\\WindowMetrics", "MinAnimate", "0");
-
-    if (RegCreateKeyExA(HKEY_CURRENT_USER, desk, 0, 0, 0, KEY_SET_VALUE, 0, &key, 0) == ERROR_SUCCESS)
-    {
-        RegSetValueExA(key, "UserPreferencesMask", 0, REG_BINARY, mask, sizeof(mask));
-        RegCloseKey(key);
-    }
-
-    RegDword(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects", "VisualFXSetting", 2);
-    RegDword(HKEY_CURRENT_USER, adv, "TaskbarAnimations", 0);
-    RegDword(HKEY_CURRENT_USER, adv, "ListviewAlphaSelect", 0);
-    RegDword(HKEY_CURRENT_USER, adv, "ListviewShadow", 0);
-    RegDword(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "EnableTransparency", 0);
-    RegDword(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications", "GlobalUserDisabled", 1);
-    RegDword(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SilentInstalledAppsEnabled", 0);
-    RegDword(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SubscribedContentEnabled", 0);
-    RegDword(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SystemPaneSuggestionsEnabled", 0);
-    RegDword(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Search", "BingSearchEnabled", 0);
-
-    if (!IsNt())
-    {
-        return;
-    }
-
-    DisableServices();
-
-    // только для этой машины: упреждающая загрузка, телеметрия, антивирус (пока Windows разрешает), автообновления
-    RegDword(HKEY_LOCAL_MACHINE, mm, "EnablePrefetcher", 0);
-    RegDword(HKEY_LOCAL_MACHINE, mm, "EnableSuperfetch", 0);
-    RegDword(HKEY_LOCAL_MACHINE, "SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection", "AllowTelemetry", 0);
-    RegDword(HKEY_LOCAL_MACHINE, "SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Search", "AllowCortana", 0);
-    RegDword(HKEY_LOCAL_MACHINE, "SOFTWARE\\Policies\\Microsoft\\Windows Defender", "DisableAntiSpyware", 1);
-    RegDword(HKEY_LOCAL_MACHINE, "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU", "NoAutoUpdate", 1);
-    RegDword(HKEY_LOCAL_MACHINE, "SOFTWARE\\Policies\\Microsoft\\Windows\\OneDrive", "DisableFileSyncNGSC", 1);
-    RegDword(HKEY_LOCAL_MACHINE, "SOFTWARE\\Policies\\Microsoft\\Windows\\GameDVR", "AllowGameDVR", 0);
-    RegDword(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Control\\CrashControl", "AutoReboot", 0);
-
-    if (major >= 6)
-    {
-        char args[300];
-
-        for (i = 0; tasks[i]; i++)
-        {
-            lstrcpyA(args, "/change /disable /tn \"");
-            Append(args, tasks[i]);
-            Append(args, "\"");
-            Tool("schtasks.exe", args);
-        }
-
-        // загрузка: без меню ожидания после грязного выключения, без файла гибернации (быстрый запуск пишет гигабайт памяти)
-        Tool("bcdedit.exe", "/timeout 0");
-        Tool("bcdedit.exe", "/set {current} bootstatuspolicy ignoreallfailures");
-        Tool("bcdedit.exe", "/set {current} recoveryenabled no");
-        Tool("powercfg.exe", "-h off");
-    }
-    else
-    {
-        // XP: системы в меню нет — ждать незачем
-        Tool("bootcfg.exe", "/timeout 0");
-    }
-}
-
-// ---- установка ----
+// Device selection lives in DRIVERS.EXE. Never change OS trust policy.
 
 static const char RunKey[] = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
@@ -740,7 +429,8 @@ static int Service(int install, const char* command)
     if (install)
     {
         // удалённая служба исчезает не сразу — несколько попыток
-        for (int i = 0; i < 20 && !svc; i++)
+        int i;
+        for (i = 0; i < 20 && !svc; i++)
         {
             svc = ((CreateServiceFn)Api("CreateServiceA"))(scm, "DimoboxTools", "Dimobox Guest Tools", SERVICE_ALL_ACCESS,
                 SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_IGNORE, command, 0, 0, 0, 0, 0);
@@ -874,28 +564,11 @@ static void Install(int remove)
     }
 
     Launch(command);
-
+    // Do not change dial-up or the default route when installing guest tools.
     if (Query(CMD_TIME, &a, &b, &c))
     {
-        WCHAR text[600];
-        const WCHAR* video = InstallDriver(0);
-
-        lstrcpyW(text, L"Гостевые дополнения Dimobox установлены.\n\nЧасы сами подстраиваются после быстрого старта (снимка), разрешение экрана — под размер окна.");
-        lstrcatW(text, video);
-        Message(text, L"Dimobox Guest Tools installed.\n\nThe clock corrects itself after a quick start (restored snapshot), the screen follows the window size.", MB_ICONINFORMATION);
-
-        // только в этой машине и только с согласия: отключаются службы, эффекты и защитник
-        {
-            int russian = PRIMARYLANGID(GetUserDefaultLangID()) == LANG_RUSSIAN || GetACP() == 1251;
-
-            if (MessageBoxW(0, russian ?
-                L"Ускорить Windows в этой машине?\n\nОтключатся: анимации и прозрачность, индексация поиска, Superfetch, телеметрия, плановые задачи обслуживания, автообновления и, если Windows позволит, антивирус Защитник.\n\nДля машин на телефоне и слабых компьютерах это заметно ускоряет работу. Нужна перезагрузка." :
-                L"Speed up Windows in this machine?\n\nThis turns off animations and transparency, search indexing, Superfetch, telemetry, scheduled maintenance, automatic updates and, if Windows allows it, Defender antivirus.\n\nThis noticeably helps on phones and slow computers. A restart is required.",
-                L"Dimobox Guest Tools", MB_YESNO | MB_ICONQUESTION) == IDYES)
-            {
-                Optimize();
-            }
-        }
+        Message(L"Dimobox Tools installed. Open DRIVERS.EXE on the guest CD to select a driver.",
+            L"Dimobox Tools installed. Open DRIVERS.EXE on the guest CD to select a driver.", MB_ICONINFORMATION);
     }
     else
     {
@@ -954,13 +627,10 @@ void __stdcall Start(void)
         line++;
     }
 
-    if (Has(line, "/optimize"))
+    if (Has(line, "/optimize") || Has(line, "/driver"))
     {
-        Optimize();
-    }
-    else if (Has(line, "/driver"))
-    {
-        InstallDriver(1);
+        MessageBoxA(0, "For compatible drivers open DRIVERS.EXE on the guest CD. No settings have been changed.",
+            "Dimobox Guest Tools", MB_ICONINFORMATION);
     }
     else if (Has(line, "/service"))
     {

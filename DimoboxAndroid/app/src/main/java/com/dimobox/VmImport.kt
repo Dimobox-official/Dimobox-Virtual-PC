@@ -36,11 +36,15 @@ object VmImport {
     }
 
     // распаковать архив в папку машин; долгая работа — вызывать не из главного потока
-    fun unpack(ctx: Context, uri: Uri): Vm {
+    fun unpack(ctx: Context, uri: Uri): Vm =
+        unpack(ctx, ctx.contentResolver.openInputStream(uri) ?: throw IOException("?"), displayName(ctx, uri).substringBeforeLast('.'))
+
+    // общий путь импорта и магазина ОС; cancel — прервать (проверяется между кусками)
+    fun unpack(ctx: Context, input: java.io.InputStream, fallbackName: String, cancel: () -> Boolean = { false }): Vm {
         val temp = File(VmStore.root(ctx), ".import-${System.currentTimeMillis()}")
         try {
             val base = temp.canonicalPath + File.separator
-            ZipInputStream(ctx.contentResolver.openInputStream(uri) ?: throw IOException("?")).use { zip ->
+            ZipInputStream(input.buffered(1 shl 16)).use { zip ->
                 while (true) {
                     val entry = zip.nextEntry ?: break
                     val out = File(temp, entry.name)
@@ -49,13 +53,21 @@ object VmImport {
                     if (entry.isDirectory) out.mkdirs()
                     else {
                         out.parentFile?.mkdirs()
-                        out.outputStream().use { zip.copyTo(it) }
+                        out.outputStream().use { o ->
+                            val buf = ByteArray(1 shl 16)
+                            while (true) {
+                                if (cancel()) throw IOException(T.t("Cancelled", "Отменено", "Скасовано"))
+                                val n = zip.read(buf)
+                                if (n < 0) break
+                                o.write(buf, 0, n)
+                            }
+                        }
                     }
                 }
             }
-            val folder = temp.walkTopDown().maxDepth(2).firstOrNull { it.name == "vm.cfg" }?.parentFile
+            val folder = temp.walkTopDown().maxDepth(3).firstOrNull { it.name == "vm.cfg" }?.parentFile
                 ?: throw IOException(ctx.getString(R.string.import_no_vm))
-            val name = Vm(folder).cfg["name"] ?: displayName(ctx, uri).substringBeforeLast('.')
+            val name = Vm(folder).cfg["name"] ?: fallbackName
             val target = VmStore.newFolder(ctx, name)
             if (!folder.renameTo(target)) throw IOException(target.absolutePath)
             return Vm(target)

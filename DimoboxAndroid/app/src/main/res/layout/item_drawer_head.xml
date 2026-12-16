@@ -7,8 +7,8 @@
     <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="14dp"
         android:orientation="vertical">
         <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/app_name"
-            android:textColor="?attr/dbText" android:textSize="22sp" android:textStyle="bold" />
+            android:textColor="?attr/dbOnHeader" android:textSize="22sp" android:textStyle="bold" />
         <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/subtitle"
-            android:textColor="?attr/dbTextDim" android:textSize="13sp" />
+            android:textColor="?attr/dbOnHeaderDim" android:textSize="13sp" />
     </LinearLayout>
 </LinearLayout>

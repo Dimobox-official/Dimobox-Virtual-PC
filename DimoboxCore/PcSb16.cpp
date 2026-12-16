@@ -345,6 +345,12 @@ void PcOpl2::Render(int* samples, int count, int rate)
 {
     double dt = 1.0 / rate;
     int channels = Opl3() ? 18 : 9;
+    // У Windows без FM-музыки не обходить 9–18 каналов на каждом отсчёте.
+    if (std::none_of(std::begin(ops), std::end(ops), [](const Op& op) { return op.stage != 0; }))
+    {
+        lfoPhase = std::fmod(lfoPhase + dt * count, 1000.0);
+        return;
+    }
 
     for (int i = 0; i < count; i++)
     {
@@ -487,6 +493,7 @@ void PcSb16::MixerReset()
 
 void PcSb16::Reset()
 {
+    std::lock_guard<std::mutex> guard(lock);
     output.clear();
     params.clear();
     paramsWanted = 0;
@@ -494,6 +501,7 @@ void PcSb16::Reset()
     asp[0x05] = 0x01;       // как у SB16 без сопроцессора (DOSBox)
     asp[0x09] = 0xF8;
     command = 0;
+    resetLatch = false;
     speaker = false;
     rate = 22050;
     blockSize = 0x800;
@@ -502,10 +510,11 @@ void PcSb16::Reset()
     exitAuto = false;
     opl.Reset();
     MixerReset();
-
-    std::lock_guard<std::mutex> guard(lock);
-
+    mixerIndex = 0;
     pcm.clear();
+    pcmRate = rate;
+    pcmPos = 0;
+    pcmPrimed = pcmStreaming = false;
 }
 
 
@@ -513,7 +522,14 @@ void PcSb16::RaiseIrq(bool sixteen)
 {
     (sixteen ? irq16 : irq8) = true;
 
-    m.RaiseIrq(Irq);
+    int line = Irq;
+    switch (mixer[0x80])
+    {
+    case 1: line = 9; break; // IRQ 2 на AT перенаправлен на 9
+    case 4: line = 7; break;
+    case 8: line = 10; break;
+    }
+    m.RaiseIrq(line);
 }
 
 
@@ -536,6 +552,7 @@ void PcSb16::StartDma(bool sixteen, bool isAuto, bool isStereo, bool isSigned, u
     std::lock_guard<std::mutex> guard(lock);
 
     pcmRate = rate;
+    pcmStreaming = isAuto;
 }
 
 
@@ -608,8 +625,11 @@ void PcSb16::Command(uint8_t value)
         }
         break;
 
-    case 0x41: case 0x42:
-        rate = ((uint32_t)params[0] << 8) | params[1];
+    case 0x41:
+        rate = std::max(1u, ((uint32_t)params[0] << 8) | params[1]);
+        break;
+
+    case 0x42:      // частота записи с АЦП не меняет частоту воспроизведения
         break;
 
     case 0x48:
@@ -766,23 +786,48 @@ void PcSb16::Write(uint16_t port, uint8_t value)
         return;
 
     case 0x389: case 0x221: case 0x229: case 0x223: case 0x38B:
+    {
+        std::lock_guard<std::mutex> guard(lock);
         opl.WriteData(value);
         return;
+    }
 
     case 0x224:
         mixerIndex = value;
         return;
 
     case 0x225:
+    {
+        std::lock_guard<std::mutex> guard(lock);
         if (mixerIndex == 0x00)
         {
+            uint8_t irq = mixer[0x80], dma = mixer[0x81];
             MixerReset();
+            mixer[0x80] = irq;
+            mixer[0x81] = dma;
         }
-        else if (mixerIndex != 0x80 && mixerIndex != 0x81 && mixerIndex != 0x82)
+        else if (mixerIndex == 0x80)
+        {
+            // Драйвер Win9x программирует ресурсы карты через CT1745.
+            // Не занимать IRQ SCI (9) и сетевой карты (10).
+            uint8_t irq = value & 0x0F;
+            if (irq == 2 || irq == 4 || (irq == 1 && !m.config.acpi) || (irq == 8 && !m.config.network))
+                mixer[0x80] = irq;
+        }
+        else if (mixerIndex == 0x81)
+        {
+            uint8_t low = value & 0x0B, high = value & 0xE0;
+            if (low == 1 || low == 2 || low == 8) mixer[0x81] = (mixer[0x81] & 0xE0) | low;
+            // При включённом AHA-1542 канал 6 занят SCSI.
+            if (high == 0x20 || high == 0x80 || (high == 0x40 && !m.config.scsi))
+                mixer[0x81] = (mixer[0x81] & 0x0B) | high;
+        }
+        else if (mixerIndex != 0x82)
         {
             mixer[mixerIndex] = value;
         }
         return;
+    }
 
     case 0x226:
         if (value & 1)
@@ -792,11 +837,17 @@ void PcSb16::Write(uint16_t port, uint8_t value)
         else if (resetLatch)
         {
             // сброс DSP: ответ AAh
+            std::lock_guard<std::mutex> guard(lock);
             resetLatch = false;
             output.clear();
             output.push_back(0xAA);
             paramsWanted = 0;
-            active = false;
+            params.clear();
+            irq8 = irq16 = false;
+            active = paused = autoInit = exitAuto = false;
+            pcm.clear();
+            pcmPos = 0;
+            pcmPrimed = pcmStreaming = false;
             speaker = false;
         }
         return;
@@ -836,7 +887,10 @@ void PcSb16::Update()
 
     frames = std::min(frames, 8192);
 
-    int channel = bits16 ? 5 : 1;
+    if (!frames) return;
+    uint8_t mask = mixer[0x81];
+    int channel = bits16 ? (mask & 0x80 ? 7 : mask & 0x40 ? 6 : 5)
+        : (mask & 0x08 ? 3 : mask & 0x01 ? 0 : 1);
     int bytesPerSample = bits16 ? 2 : 1;
     int perFrame = bytesPerSample * (stereo ? 2 : 1);
 
@@ -891,6 +945,7 @@ void PcSb16::Update()
 
     std::lock_guard<std::mutex> guard(lock);
 
+    pcmStreaming = active && autoInit;
     pcm.insert(pcm.end(), out.begin(), out.end());
 
     // не больше 0,25 с в запасе: иначе звук отстаёт
@@ -905,17 +960,16 @@ void PcSb16::Update()
 
 void PcSb16::Mix(short* samples, int count, int outRate)
 {
-    if (!enabled)
+    if (!enabled || count <= 0 || outRate <= 0)
     {
         return;
     }
 
     std::vector<int> mix((size_t)count, 0);
+    std::lock_guard<std::mutex> guard(lock);
 
     // цифровой звук с пересчётом частоты
     {
-        std::lock_guard<std::mutex> guard(lock);
-
         double step = (double)pcmRate / outRate;
 
         // запас ~40 мс перед началом: гость кладёт звук порциями, поток вывода берёт ровно — без запаса каждая
@@ -923,7 +977,7 @@ void PcSb16::Mix(short* samples, int count, int outRate)
         size_t reserve = (size_t)pcmRate / 25;
 
         // короткий звук (DMA уже кончился, больше данных не будет) — сразу
-        if (!pcmPrimed && (pcm.size() >= reserve || !active || !autoInit))
+        if (!pcmPrimed && (pcm.size() >= reserve || !pcmStreaming))
         {
             pcmPrimed = true;
         }
@@ -948,6 +1002,7 @@ void PcSb16::Mix(short* samples, int count, int outRate)
         if (pcm.empty())
         {
             pcmPrimed = false;
+            pcmPos = 0;
         }
     }
 

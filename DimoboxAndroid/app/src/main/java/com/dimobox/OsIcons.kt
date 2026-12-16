@@ -17,16 +17,16 @@ object OsIcons {
     private val looks = listOf(
         OsLook("macos", "macOS", "Mac", R.drawable.ic_os_apple, c(0xFF5F6368)),
         OsLook("win11", "Windows 11", "11", R.drawable.ic_os_win11, c(0xFFEAF2FB)),
-        OsLook("win10", "Windows 10", "10", R.drawable.ic_os_win10, c(0xFF0078D4)),
-        OsLook("win8", "Windows 8", "8", R.drawable.ic_os_win10, c(0xFF2D89EF)),
-        OsLook("win7", "Windows 7", "7", R.drawable.ic_os_winwave, c(0xFF12395F)),
-        OsLook("vista", "Windows Vista", "V", R.drawable.ic_os_winwave, c(0xFF1C2B3A)),
-        OsLook("xp", "Windows XP", "XP", R.drawable.ic_os_winwave, c(0xFF1F5FBF)),
-        OsLook("win2000", "Windows 2000", "2K", R.drawable.ic_os_win9x, c(0xFF3A6EA5)),
-        OsLook("winme", "Windows ME", "ME", R.drawable.ic_os_win9x, c(0xFF2E6E8E)),
-        OsLook("win98", "Windows 98", "98", R.drawable.ic_os_win9x, c(0xFF008080)),
-        OsLook("win95", "Windows 95", "95", R.drawable.ic_os_win9x, c(0xFF008080)),
-        OsLook("windows", "Windows", "Win", R.drawable.ic_os_win10, c(0xFF0078D4)),
+        OsLook("win10", "Windows 10", "10", R.drawable.ic_os_win10, c(0xFFE3EEFA)),
+        OsLook("win8", "Windows 8", "8", R.drawable.ic_os_win10, c(0xFFE6F0FB)),
+        OsLook("win7", "Windows 7", "7", R.drawable.ic_os_winwave, c(0xFFE4ECF6)),
+        OsLook("vista", "Windows Vista", "V", R.drawable.ic_os_winwave, c(0xFFE8EAF0)),
+        OsLook("xp", "Windows XP", "XP", R.drawable.ic_os_winwave, c(0xFFE6F0E2)),
+        OsLook("win2000", "Windows 2000", "2K", R.drawable.ic_os_win9x, c(0xFFECEBE6)),
+        OsLook("winme", "Windows ME", "ME", R.drawable.ic_os_win9x, c(0xFFE3EEF0)),
+        OsLook("win98", "Windows 98", "98", R.drawable.ic_os_win9x, c(0xFFE0F0F0)),
+        OsLook("win95", "Windows 95", "95", R.drawable.ic_os_win9x, c(0xFFE0F0F0)),
+        OsLook("windows", "Windows", "Win", R.drawable.ic_os_win10, c(0xFFE3EEFA)),
         OsLook("arch", "Arch Linux", "Arch", R.drawable.ic_os_arch, c(0xFF1793D1)),
         OsLook("ubuntu", "Ubuntu", "Ub", R.drawable.ic_os_ubuntu, c(0xFFE95420)),
         OsLook("debian", "Debian", "Deb", R.drawable.ic_os_debian, c(0xFFA80030)),
@@ -73,6 +73,10 @@ object OsIcons {
 
     fun forTemplate(id: String): OsLook = looks.firstOrNull { it.id == id } ?: when (id) {
         "win8" -> look("win8")
+        "mint-xfce" -> look("mint")
+        "android32", "bliss" -> look("android")
+        "opensuse", "alpine", "lubuntu", "xubuntu", "zorin", "puppy" -> look("linux")
+        "freebsd" -> OsLook("freebsd", "FreeBSD", "BSD", null, c(0xFFAB2B28))
         else -> look("core")
     }
 
@@ -109,7 +113,7 @@ object OsIcons {
 
         if (look.icon != null) {
             frame.background = GradientDrawable().apply {
-                cornerRadius = 14 * density
+                cornerRadius = frame.context.attrDim(R.attr.dbRadiusSmall)
                 setColor(look.color)
             }
             icon.setPadding(0, 0, 0, 0)

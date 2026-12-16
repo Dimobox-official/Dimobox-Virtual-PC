@@ -260,7 +260,11 @@ bool PcCpu::LowerHalfEmpty(uint64_t cr3Value) const
 
 bool PcCpu::Cr3SwitchKeepsUser(uint64_t oldCr3, uint64_t newCr3)
 {
-    static const bool off = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_NOSAMEUSER"); bool r = v != nullptr; free(v); return r; }();
+    // ВЫКЛЮЧЕНО по умолчанию (включить: DIMOBOX_SAMEUSER=1). Сверка только PML4 не видит правок нижних уровней
+    // таблиц процесса, пока он не текущий (Windows не сбрасывает TLB чужого процесса — надеется на смену CR3):
+    // устаревшие записи давали случайные 0xC0000005 при старте процессов Win7 x64 (audit.exe, regsvr32, winlogon ->
+    // синий экран C000021A) — на телефоне при каждой загрузке, на ПК без VT-x через раз
+    static const bool off = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_SAMEUSER"); bool r = !(v && v[0] == '1'); free(v); return r; }();
     const uint64_t mask = 0x000FFFFFFFFFF000ull;
 
     if (off || !(efer & EferLma) || !(cr4 & Cr4PGE) || !(cr0 & Cr0PG) || (oldCr3 & mask) == (newCr3 & mask))
@@ -407,7 +411,7 @@ void PcCpu::FlushTlbUser()
     // long mode с CR4.PGE: глобальные страницы (ядро Windows и Linux) переживают смену CR3, как у процессора.
     // Записи read64/write64 живут, если tlb64 держит ту же страницу глобальной (проверка по номеру страницы из тега)
     tlbFlushes++;
-    jitUserEpoch++;
+    jitUserEpoch = UserEpochForCr3(((uint64_t)cr3High << 32) | cr3);
 
     // 32-битные кэши (64 КБ) — только если их заполняли: в 64-битной Windows они почти всегда пусты, а CR3
     // меняется тысячи раз в секунду
@@ -471,13 +475,107 @@ void PcCpu::FlushTlbUser()
 }
 
 
+void PcCpu::ForgetUserEpochs()
+{
+    for (int i = 0; i < UserEpochSlots; i++)
+    {
+        userEpochSlots[i].cr3 = 0;
+    }
+
+    jitUserEpoch = NewUserEpoch();
+}
+
+
+// Смена CR3 в long mode: эпоха пользовательских блоков нового процесса (см. PcCpu.h, UserEpochSlot)
+uint32_t PcCpu::UserEpochForCr3(uint64_t newCr3)
+{
+    static const bool off = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_NOUSEREPOCH"); bool r = v != nullptr; free(v); return r; }();
+    const uint64_t mask = 0x000FFFFFFFFFF000ull;
+    const uint64_t b = newCr3 & mask;
+    const size_t half = sizeof(userEpochSlots[0].pml4);
+
+    if (off || b == 0 || b + 4096 > m.ramSize)
+    {
+        ForgetUserEpochs();
+        return jitUserEpoch;
+    }
+
+    // уход из процесса: снимок нижней половины его PML4 (по нему при возврате видно, что адресное пространство то же)
+    if (userEpochCr3 && userEpochCr3 != b)
+    {
+        for (int i = 0; i < UserEpochSlots; i++)
+        {
+            if (userEpochSlots[i].cr3 == userEpochCr3)
+            {
+                std::memcpy(userEpochSlots[i].pml4, m.ram + userEpochCr3, half);
+                break;
+            }
+        }
+    }
+
+    UserEpochSlot* slot = nullptr;
+
+    for (int i = 0; i < UserEpochSlots; i++)
+    {
+        if (userEpochSlots[i].cr3 == b)
+        {
+            slot = &userEpochSlots[i];
+            break;
+        }
+    }
+
+    // возврат в процесс: та же PML4 — прежняя эпоха. Перезапись того же CR3 (сброс TLB гостем) — всегда новая
+    if (slot && b != userEpochCr3 && std::memcmp(slot->pml4, m.ram + b, half) == 0)
+    {
+        slot->age = ++userEpochClock;
+        userEpochCr3 = b;
+        userEpochKept++;
+        return slot->epoch;
+    }
+
+    if (!slot)
+    {
+        slot = &userEpochSlots[0];
+
+        for (int i = 1; i < UserEpochSlots; i++)
+        {
+            if (userEpochSlots[i].age < slot->age)
+            {
+                slot = &userEpochSlots[i];
+            }
+        }
+    }
+
+    const uint32_t e = NewUserEpoch();
+    slot->cr3 = b;
+    slot->epoch = e;
+    slot->age = ++userEpochClock;
+    userEpochCr3 = b;
+    return e;
+}
+
+
+// Переход из режима совместимости (32-битный код в long mode) в 64-битный. Настоящий процессор при 32-битной записи
+// в регистр в режиме совместимости обнуляет его старшие 32 бита; наш 32-битный интерпретатор пишет только младшую
+// половину (r[]). WOW64 Windows x64 на это опирается: 32-битная заглушка кладёт номер вызова в ECX, а wow64cpu после
+// jmp far 33:... делает jmp [r15+rcx*8] — с мусором в старшей половине RCX любой 32-битный процесс падал с 0xC0000005.
+// Обнуляем старшие половины RAX..RDI (R8..R15 32-битному коду недоступны и сохраняются, как у процессора)
+void PcCpu::CompatToLong()
+{
+    for (int i = 0; i < 8; i++)
+    {
+        g[i] &= 0xFFFFFFFFull;
+    }
+}
+
+
 void PcCpu::FlushTlb()
 {
     userParked = false;
 
     tlbFlushes++;
     jitEpoch++;
-    jitUserEpoch++;
+    ForgetUserEpochs();
     std::memset(tlb, 0, sizeof(tlb));
     std::memset(tlb64, 0, sizeof(tlb64));
     fetchLin64 = ~0ull;
@@ -868,6 +966,33 @@ void PcCpu::DumpHistory(const char* why)
         std::fprintf(pcTrace, "%s%08X", i % 8 ? " " : "\n  ", b0 < 0 ? 0xEEEEEEEEu : (uint32_t)(b0 | b1 << 8 | b2 << 16 | b3 << 24));
     }
 
+    // цепочка вызовов по EBP (32 бита): адреса возврата [ebp+4] и модули
+    auto dword = [&](uint32_t a) -> uint32_t
+    {
+        int b0 = DebugByte(a);
+        int b1 = DebugByte(a + 1);
+        int b2 = DebugByte(a + 2);
+        int b3 = DebugByte(a + 3);
+
+        return b0 < 0 || b1 < 0 || b2 < 0 || b3 < 0 ? 0xEEEEEEEEu : (uint32_t)(b0 | b1 << 8 | b2 << 16 | b3 << 24);
+    };
+
+    if ((cr0 & 0x80000000u) && !LongMode())
+    {
+        std::fprintf(pcTrace, "\nebp chain:");
+
+        uint32_t frame = r[EBP];
+
+        for (int f = 0; f < 16 && frame != 0xEEEEEEEEu && frame > 0x1000; f++)
+        {
+            uint32_t ret = dword(frame + 4);
+            std::string name = DebugModule(ret);
+
+            std::fprintf(pcTrace, "\n  %08X %s (args %08X %08X %08X)", ret, name.c_str(), dword(frame + 8), dword(frame + 12), dword(frame + 16));
+            frame = dword(frame);
+        }
+    }
+
     // модули: текущий адрес, последние переходы и адреса возврата на стеке
     if (cr0 & 0x80000000u)
     {
@@ -1181,7 +1306,7 @@ uint64_t PcCpu::Walk(uint32_t lin, bool write, bool user)
 
         if (updated != pde)
         {
-            PhysWrite32(pdeAddr, updated);
+            PteUpdate(pdeAddr, pde, updated);
         }
 
         frame = (pde & 0xFFC00000) | (lin & 0x003FF000);
@@ -1210,14 +1335,14 @@ uint64_t PcCpu::Walk(uint32_t lin, bool write, bool user)
 
         if (!(pde & 0x20))
         {
-            PhysWrite32(pdeAddr, pde | 0x20);
+            PteUpdate(pdeAddr, pde, pde | 0x20);
         }
 
         uint32_t updated = pte | 0x20 | (write ? 0x40u : 0u);
 
         if (updated != pte)
         {
-            PhysWrite32(pteAddr, updated);
+            PteUpdate(pteAddr, pte, updated);
         }
 
         frame = pte & 0xFFFFF000;
@@ -1284,7 +1409,7 @@ uint64_t PcCpu::WalkPae(uint32_t lin, bool write, bool user)
 
         if (updated != pde)
         {
-            PhysWrite32(pdeAddr, updated);
+            PteUpdate(pdeAddr, pde, updated);
         }
 
         frame = ((uint64_t)(pdeHigh & 0xF) << 32) | (pde & 0xFFE00000) | (lin & 0x001FF000);
@@ -1308,14 +1433,14 @@ uint64_t PcCpu::WalkPae(uint32_t lin, bool write, bool user)
 
         if (!(pde & 0x20))
         {
-            PhysWrite32(pdeAddr, pde | 0x20);
+            PteUpdate(pdeAddr, pde, pde | 0x20);
         }
 
         uint32_t updated = pte | 0x20 | (write ? 0x40u : 0u);
 
         if (updated != pte)
         {
-            PhysWrite32(pteAddr, updated);
+            PteUpdate(pteAddr, pte, updated);
         }
 
         frame = ((uint64_t)(pteHigh & 0xF) << 32) | (pte & 0xFFFFF000);
@@ -1368,6 +1493,12 @@ void PcCpu::CachePage(uint32_t lin, uint64_t phys, bool write, bool user)
 
     // страница с переведённым JIT кодом: запись только медленным путём (сбрасывает блоки)
     if (write && (uint32_t)(phys >> 12) < jitCode.size() && jitCode[(uint32_t)(phys >> 12)] == 1)
+    {
+        return;
+    }
+
+    // SMP: блоки другого процессора
+    if (write && (uint32_t)(phys >> 12) < jitForeign.size() && jitForeign[(uint32_t)(phys >> 12)])
     {
         return;
     }
@@ -1891,6 +2022,15 @@ uint8_t PcCpu::FetchSlow(uint32_t lin)
     uint32_t phys = (uint32_t)full & m.a20Mask;
 
     uint32_t page = phys & ~0xFFFu;
+    if (m.a20Mask == 0xFFFFFFFFu)
+    {
+        if (const uint8_t* firmware = m.FirmwarePtr(page))
+        {
+            fetchLin = lin & ~0xFFFu;
+            fetchHost = firmware;
+            return fetchHost[lin & 0xFFF];
+        }
+    }
 
     // страницы ОЗУ и ПЗУ читаются напрямую; видеопамять и пустые адреса — по байту
     if (page < m.ramSize && (page < 0xA0000 || page >= 0xC0000))
@@ -2103,13 +2243,27 @@ int PcCpu::Run(int budget)
 
     while (done < budget)
     {
-        if (halted && !((eflags & FlagIF) && m.IrqPending()))
+        // SMP: сообщения других процессоров (сброс блоков, INIT/SIPI); AP до SIPI не работает
+        if (smp)
+        {
+            if (smpAny.load(std::memory_order_acquire))
+            {
+                SmpDrain();
+            }
+
+            if (waitSipi)
+            {
+                break;
+            }
+        }
+
+        if (halted && !((eflags & FlagIF) && m.IrqPending(cpuIndex)))
         {
             break;
         }
 
         // быстрый путь: подряд инструкции без прерываний, трассировки и задержки IRQ
-        if (!inhibitIrq && !halted && !(eflags & FlagTF) && !((eflags & FlagIF) && m.IrqPending()))
+        if (!inhibitIrq && !halted && !(eflags & FlagTF) && !((eflags & FlagIF) && m.IrqPending(cpuIndex)))
         {
             try
             {
@@ -2117,17 +2271,24 @@ int PcCpu::Run(int budget)
                 {
                     startEip = eip;
                     savedEsp = r[ESP];
-        savedRsp64 = g[ESP];
-        startRipHigh = ripHigh;
+                    savedRsp64 = g[ESP];
+                    startRipHigh = ripHigh;
                     savedFlags = eflags;
+                    const bool compatMode = (efer & EferLma) && !seg[CS].code64;
 
                     // блок JIT (любой режим, кроме 64-битного)
 #if defined(__aarch64__)
                     // генератор ARM64 знает только 64-битный и плоский 32-битный код: в реальном режиме, V86 и 16-битном
                     // коде не спрашивать JitRun перед каждой командой (загрузчик Windows — 130 млн команд, DOS, Win9x)
-                    const bool jitMode = (efer & EferLma) ? seg[CS].code64 : (seg[CS].big && seg[SS].big && (cr0 & Cr0PE) && !V86());
+                    // 16-битный и сегментный код — тоже (PcJitA64Seg.inc, gJitSegLevel: 1 — защищённый режим, 2 — и реальный/V86)
+                    // long mode: 64-битный код и режим совместимости с 32-битными CS и SS (WOW64 — плоский 32-битный генератор)
+                    extern const int gJitSegLevel;
+                    const bool jitMode = (efer & EferLma) ? (seg[CS].code64 || (seg[CS].big && seg[SS].big)) :
+                        ((cr0 & Cr0PE) && !V86() ? ((seg[CS].big && seg[SS].big) || gJitSegLevel >= 1) : gJitSegLevel >= 2);
 #else
-                    const bool jitMode = true;
+                    // У генератора x64 нет long mode. Раньше на каждую команду Win10 x64
+                    // делали вызов JitRun только затем, чтобы сразу вернуться в интерпретатор.
+                    const bool jitMode = PC_JIT_HOST && !(efer & EferLma);
 #endif
 
                     if (jitEnabled && !traceSteps && !jitCold && jitMode)
@@ -2149,8 +2310,10 @@ int PcCpu::Run(int budget)
                         if (stat) JitStatInterp();
                     }
 
-                    // 16-битный код: побитовые сдвиги DX:AX в цикле — разом
-                    if (!seg[CS].big && !traceSteps && !(efer & EferLma))
+                    // 16-битный код: побитовые сдвиги DX:AX в цикле — разом. Сначала дешёвая проверка первого байта (D1):
+                    // вызов ShiftLoop16 перед каждой командой занимал ~5% времени 16-битного загрузчика Windows
+                    if (!seg[CS].big && !traceSteps && !(efer & EferLma) && ((seg[CS].base + eip) & ~0xFFFu) == fetchLin &&
+                        fetchHost[(seg[CS].base + eip) & 0xFFF] == 0xD1)
                     {
                         if (int bulk = ShiftLoop16())
                         {
@@ -2161,9 +2324,24 @@ int PcCpu::Run(int budget)
                     }
 
                     // 32-битный код без префиксов: частые инструкции — быстрым путём; 16-битный — Fast16
-                    if (traceSteps || (seg[CS].big ? !Fast32() : ((efer & EferLma) || !Fast16())))
+                    // отладка: при DIMOBOX_BPRVA быстрые пути выключены — каждая команда через Execute (точка останова)
+                    extern bool PcDebugBpOn();
+                    static const bool bpOn = PcDebugBpOn();
+
+                    if (traceSteps || bpOn || (seg[CS].big ? !Fast32() : ((efer & EferLma) || !Fast16())))
                     {
+                        // SMP: обращения интерпретатора к памяти — по порядку с кодом JIT (барьеры TSO в блоках)
+                        if (smpLive) std::atomic_thread_fence(std::memory_order_seq_cst);
+
                         Execute();
+
+                        if (smpLive) std::atomic_thread_fence(std::memory_order_seq_cst);
+                    }
+
+                    // режим совместимости -> 64-битный (WOW64: jmp far 33:...) — см. CompatToLong
+                    if (compatMode && seg[CS].code64)
+                    {
+                        CompatToLong();
                     }
 
                     instructions++;
@@ -2182,7 +2360,8 @@ int PcCpu::Run(int budget)
                         break;
                     }
                 }
-                while (done < budget && !halted && !(eflags & FlagTF) && !((eflags & FlagIF) && m.IrqPending()));
+                while (done < budget && !halted && !(eflags & FlagTF) && !((eflags & FlagIF) && m.IrqPending(cpuIndex)) &&
+                    !(smp && smpAny.load(std::memory_order_relaxed)));
             }
             catch (const PcFault& f)
             {
@@ -2222,28 +2401,32 @@ void PcCpu::Step()
         startRipHigh = ripHigh;
     savedFlags = eflags;
 
-    if (!inhibit && (eflags & FlagIF) && m.IrqPending())
+    if (!inhibit && (eflags & FlagIF) && m.IrqPending(cpuIndex))
     {
-        int vector = m.AcknowledgeIrq();
+        int vector = m.AcknowledgeIrq(cpuIndex);
 
-        irqCount[vector & 0xFF]++;
-        halted = false;
-
-        try
+        // SMP: запрос уже снят (другой поток поднял TPR) — дальше обычная команда
+        if (vector >= 0)
         {
-            Interrupt((uint8_t)vector, IntSource::External, false, 0);
-        }
-        catch (const PcFault& f)
-        {
-            eip = startEip;
-            g[ESP] = savedRsp64;
-            ripHigh = startRipHigh;
-            eflags = savedFlags;
+            irqCount[vector & 0xFF]++;
+            halted = false;
 
-            DeliverException(f);
-        }
+            try
+            {
+                Interrupt((uint8_t)vector, IntSource::External, false, 0);
+            }
+            catch (const PcFault& f)
+            {
+                eip = startEip;
+                g[ESP] = savedRsp64;
+                ripHigh = startRipHigh;
+                eflags = savedFlags;
 
-        return;
+                DeliverException(f);
+            }
+
+            return;
+        }
     }
 
     if (halted)
@@ -2255,9 +2438,19 @@ void PcCpu::Step()
 
     try
     {
-        if (!seg[CS].big || traceSteps || !Fast32())
+        const bool compatMode = (efer & EferLma) && !seg[CS].code64;
+
+        extern bool PcDebugBpOn();
+        static const bool bpOn = PcDebugBpOn();
+
+        if (!seg[CS].big || traceSteps || bpOn || !Fast32())
         {
             Execute();
+        }
+
+        if (compatMode && seg[CS].code64)
+        {
+            CompatToLong();
         }
 
         instructions++;
@@ -2317,6 +2510,15 @@ void PcCpu::Step()
 
 void PcCpu::DeliverException(const PcFault& fault)
 {
+    // SMP: транзакция LOCK прервана; LockRetry — операнд изменил другой процессор, команда просто выполнится заново
+    lockTx = false;
+    lockHost = nullptr;
+
+    if (fault.vector == LockRetry)
+    {
+        return;
+    }
+
     lastException = fault.vector;
     exceptionCount[fault.vector & 31]++;
     lastExceptionCs = seg[CS].sel;

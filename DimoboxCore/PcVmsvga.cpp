@@ -1199,7 +1199,7 @@ void PcVmsvga::DefineGmrLegacy(uint32_t id, uint32_t descriptorPpn)
         for (uint32_t i = 0; i < 512; i++)
         {
             uint64_t at = (page << 12) + i * 8;
-            uint32_t ppn = m.cpu.PhysRead32(at), count = m.cpu.PhysRead32(at + 4);
+            uint32_t ppn = m.CurCpu().PhysRead32(at), count = m.CurCpu().PhysRead32(at + 4);
 
             if (ppn == 0 && count == 0)
             {
@@ -1280,6 +1280,36 @@ void PcVmsvga::RemapGmr2(uint32_t id, uint32_t flags, uint32_t offset, uint32_t 
 }
 
 
+bool PcVmsvga::Svga3dScreen(Screen& out)
+{
+    // без Screen Object (драйвер VMware для Windows: кадровый буфер + UPDATE) — прямо в видеопамять
+    if (screenOn)
+    {
+        if (screen.size() < (size_t)screenW * screenH)
+        {
+            return false;
+        }
+
+        out.base = reinterpret_cast<uint8_t*>(screen.data());
+        out.pitch = (size_t)screenW * 4;
+        out.width = screenW;
+        out.height = screenH;
+        return true;
+    }
+
+    if (s.bpp != 32 || (size_t)Pitch() * s.height > m.vram.size())
+    {
+        return false;
+    }
+
+    out.base = m.vram.data();
+    out.pitch = Pitch();
+    out.width = s.width;
+    out.height = s.height;
+    return true;
+}
+
+
 bool PcVmsvga::GmrRead(uint32_t id, uint32_t offset, void* out, uint32_t length)
 {
     uint8_t* dst = static_cast<uint8_t*>(out);
@@ -1313,7 +1343,7 @@ bool PcVmsvga::GmrRead(uint32_t id, uint32_t offset, void* out, uint32_t length)
 
         for (uint32_t i = 0; i < n; i++)
         {
-            dst[i] = m.cpu.PhysRead8(phys + i);
+            dst[i] = m.CurCpu().PhysRead8(phys + i);
         }
 
         dst += n;
@@ -1358,7 +1388,7 @@ bool PcVmsvga::GmrWrite(uint32_t id, uint32_t offset, const void* in, uint32_t l
 
         for (uint32_t i = 0; i < n; i++)
         {
-            m.cpu.PhysWrite8(phys + i, src[i]);
+            m.CurCpu().PhysWrite8(phys + i, src[i]);
         }
 
         src += n;

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- любое USB-устройство: окно Android «Открыть Dimobox?» и галочка «всегда» дают доступ без повторных вопросов -->
+<resources>
+    <usb-device />
+</resources>

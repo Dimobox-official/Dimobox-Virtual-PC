@@ -2,7 +2,9 @@
 #include "PcMachine.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <type_traits>
 #include <cstring>
 #include <limits>
 
@@ -101,17 +103,29 @@ namespace
     }
 
 
-    double FloatOp(int op, double a, double b)
+    template<class T>
+    T FloatOp(int op, T a, T b)
     {
+        // SSE сохраняет знак и payload первого NaN (даже если второй — сигнальный).
+        // Промежуточный double и перестановка операндов компилятором меняли результат ADDSS.
+        using Bits = std::conditional_t<sizeof(T) == 4, uint32_t, uint64_t>;
+        constexpr Bits quiet = Bits(1) << (std::numeric_limits<T>::digits - 2);
+        if (op != 0x51 && std::isnan(a))
+        {
+            return std::bit_cast<T>(std::bit_cast<Bits>(a) | quiet);
+        }
+        if (std::isnan(b))
+        {
+            return std::bit_cast<T>(std::bit_cast<Bits>(b) | quiet);
+        }
+
         switch (op)
         {
         case 0x51: return std::sqrt(b);
         case 0x58: return a + b;
         case 0x59: return a * b;
         case 0x5C: return a - b;
-        case 0x5D: return (a < b) ? a : b;      // MIN: при NaN — второй операнд
         case 0x5E: return a / b;
-        case 0x5F: return (a > b) ? a : b;
         default: return a;
         }
     }

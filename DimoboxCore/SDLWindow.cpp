@@ -8,6 +8,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <vector>
 
 
 static const int FirstGlyph = 32;
@@ -705,6 +706,52 @@ void SDLWindow::PresentPixels(
         SDL_RenderCopy(renderer, frame, nullptr, nullptr);
     }
 
+    // строки CRT: каждая вторая строка вывода затемнена, как на старом мониторе
+    if (crtLines)
+    {
+        int outW = 0;
+        int outH = 0;
+
+        SDL_RenderSetLogicalSize(renderer, 0, 0);
+        SDL_GetRendererOutputSize(renderer, &outW, &outH);
+
+        if (outW > 0 && outH > 0)
+        {
+            if (!scanlines || scanlinesHeight != outH)
+            {
+                if (scanlines)
+                {
+                    SDL_DestroyTexture(scanlines);
+                }
+
+                scanlines = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 1, outH);
+                scanlinesHeight = outH;
+
+                if (scanlines)
+                {
+                    SDL_SetTextureBlendMode(scanlines, SDL_BLENDMODE_BLEND);
+
+                    std::vector<uint32_t> rows(outH);
+
+                    for (int y = 0; y < outH; y++)
+                    {
+                        rows[y] = (y & 1) ? 0x3D000000u : 0u;
+                    }
+
+                    SDL_UpdateTexture(scanlines, nullptr, rows.data(), 4);
+                }
+            }
+
+            if (scanlines)
+            {
+                SDL_Rect dst = { 0, 0, outW, outH };
+                SDL_RenderCopy(renderer, scanlines, nullptr, &dst);
+            }
+        }
+
+        SDL_RenderSetLogicalSize(renderer, viewWidth, viewHeight);
+    }
+
     // строка управления внизу
     if (overlay && overlayShown > 0 && !overlayHd)
     {
@@ -747,6 +794,12 @@ void SDLWindow::SetOverlayHd(const uint32_t* pixels, int w, int h, int shown, ui
     overlayHd = pixels && h > 0;
     overlayHdShown = shown;
     overlayAlpha = alpha;
+}
+
+
+void SDLWindow::SetCrtLines(bool on)
+{
+    crtLines = on;
 }
 
 
@@ -954,6 +1007,11 @@ void SDLWindow::Shutdown()
         SDL_DestroyTexture(frame);
 
     frame = nullptr;
+
+    if (scanlines)
+        SDL_DestroyTexture(scanlines);
+
+    scanlines = nullptr;
 
     if (atlas)
         SDL_DestroyTexture(atlas);

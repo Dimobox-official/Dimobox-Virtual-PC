@@ -40,7 +40,13 @@ class EmulatorService : Service() {
         } else {
             startForeground(ID, notification)
         }
+        LegacyAudio.start()
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        LegacyAudio.stop()
+        super.onDestroy()
     }
 
     companion object {

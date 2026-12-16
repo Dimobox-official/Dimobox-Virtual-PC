@@ -8,12 +8,13 @@
 struct PcHyper::Impl {};
 
 bool PcHyper::Available(std::string* why) { if (why) *why = "Windows x64 only"; return false; }
-PcHyper::PcHyper(PcMachine&) {}
+PcHyper::PcHyper(PcMachine&, int, PcHyper*) {}
 PcHyper::~PcHyper() = default;
 bool PcHyper::Start(std::string& error) { error = "Windows x64 only"; return false; }
 void PcHyper::LoadState() {}
 void PcHyper::SaveState() {}
 bool PcHyper::Run() { return false; }
+bool PcHyper::Halted() const { return false; }
 void PcHyper::Kick() {}
 bool PcHyper::ReadVirtual(uint64_t, void*, uint32_t) { return false; }
 
@@ -175,6 +176,12 @@ struct PcHyper::Impl
     PcMachine& m;
     const Api& api;
 
+    // SMP: номер виртуального процессора, его PcCpu и LAPIC; у процессоров 1.. раздел — от BSP (owner)
+    UINT32 vp = 0;
+    PcCpu* cpu = nullptr;
+    PcLapic* lapic = nullptr;
+    PcHyper* owner = nullptr;
+
     WHV_PARTITION_HANDLE part = nullptr;
     WHV_EMULATOR_HANDLE emu = nullptr;
     bool vpCreated = false;
@@ -193,9 +200,11 @@ struct PcHyper::Impl
     std::thread kicker;
     std::atomic<bool> alive{ false };
     std::atomic<bool> inRun{ false };              // отменять вызов только когда он действительно идёт
+    std::atomic<bool> kickPending{ false };        // Kick между проверкой прерываний и входом в гостя (SMP: IPI не ждёт 1 мс)
     std::atomic<uint64_t> runStartMs{ 0 };         // (слепая отмена между записью события и входом съедала его)
 
-    explicit Impl(PcMachine& machine) : m(machine), api(Load()) {}
+    Impl(PcMachine& machine, int index, PcHyper* bsp) : m(machine), api(Load()), vp((UINT32)index), cpu(machine.cpus[index] ? machine.cpus[index] : &machine.cpu),
+        lapic(machine.lapics[index] ? machine.lapics[index] : &machine.lapic), owner(bsp) {}
 
     ~Impl()
     {
@@ -214,10 +223,11 @@ struct PcHyper::Impl
 
         if (vpCreated)
         {
-            api.DeleteVirtualProcessor(part, 0);
+            api.DeleteVirtualProcessor(part, vp);
         }
 
-        if (part)
+        // раздел удаляет только BSP (процессоры 1.. удаляются раньше него)
+        if (part && !owner)
         {
             api.DeletePartition(part);
         }
@@ -225,17 +235,173 @@ struct PcHyper::Impl
 
     HRESULT Get(const WHV_REGISTER_NAME* names, UINT32 count, WHV_REGISTER_VALUE* values)
     {
-        return api.GetRegisters(part, 0, names, count, values);
+        return api.GetRegisters(part, vp, names, count, values);
     }
 
     HRESULT Set(const WHV_REGISTER_NAME* names, UINT32 count, const WHV_REGISTER_VALUE* values)
     {
-        return api.SetRegisters(part, 0, names, count, values);
+        return api.SetRegisters(part, vp, names, count, values);
     }
 
     bool Map(void* host, uint64_t gpa, uint64_t size, WHV_MAP_GPA_RANGE_FLAGS flags)
     {
         return size == 0 || SUCCEEDED(api.MapGpaRange(part, host, gpa, size, flags));
+    }
+
+    // Быстрый путь MMIO для 32-битных MOV в x86 и x64: MOV r32,[m] (8B), MOV [m],r32 (89), MOV [m],imm32 (C7 /0), MOV EAX,[moffs]
+    // (A1), MOV [moffs],EAX (A3), включая REX.R/B/X в x64. XP x86 с HAL APIC пишет и читает TPR (FEE00080h) на каждом
+    // KeRaiseIrql/KfLowerIrql — до 100 тыс. раз в секунду; универсальный эмулятор WHPX (4–6 вызовов гипервизора на
+    // обращение) съедал почти всё время гостя: экран «Приветствие» шёл ~95 с. Здесь — 0–1 чтение регистра и одна запись.
+    // false — команда не из этого списка (тогда работает эмулятор). Отключить: DIMOBOX_HV_NOFASTMMIO=1
+    bool FastMmio32(const WHV_VP_EXIT_CONTEXT& vpc, const WHV_MEMORY_ACCESS_CONTEXT& ma)
+    {
+        static const bool off = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_HV_NOFASTMMIO"); bool r = v != nullptr; free(v); return r; }();
+
+        // Защищённый 32-битный или 64-битный код, без пошаговой отладки.
+        if (off || !vpc.ExecutionState.Cr0Pe || vpc.ExecutionState.InterruptionPending || (!vpc.Cs.Long && !vpc.Cs.Default) ||
+            (vpc.Rflags & 0x100) || (vpc.Rflags & 0x20000) || ma.InstructionByteCount < 2 || ma.AccessInfo.AccessType == WHvMemoryAccessExecute)
+        {
+            return false;
+        }
+
+        const UINT8* b = ma.InstructionBytes;
+        const UINT32 count = ma.InstructionByteCount;
+        const bool isWrite = ma.AccessInfo.AccessType == WHvMemoryAccessWrite;
+        UINT32 at = 0;
+        uint8_t rex = 0;
+
+        if (vpc.Cs.Long && (b[0] & 0xF0) == 0x40)
+        {
+            rex = b[at++];
+        }
+
+        // REX.W (64-битный доступ), остальные префиксы и неполная команда — общий эмулятор.
+        if ((rex & 8) || at >= count)
+        {
+            return false;
+        }
+
+        const uint8_t op = b[at++];
+        UINT32 len = 0;
+        int reg = 0;
+
+        if (op == 0xA1 || op == 0xA3)
+        {
+            len = at + (vpc.Cs.Long ? 8 : 4);
+            reg = 0;
+        }
+        else if (op == 0x89 || op == 0x8B || op == 0xC7)
+        {
+            if (at >= count)
+            {
+                return false;
+            }
+
+            const uint8_t modrm = b[at++];
+            const int mod = modrm >> 6;
+            const int rm = modrm & 7;
+            reg = (modrm >> 3) & 7;
+
+            if (mod == 3 || (op == 0xC7 && reg != 0))
+            {
+                return false;
+            }
+
+            if (op != 0xC7 && (rex & 4))
+            {
+                reg += 8;
+            }
+
+            len = at;
+
+            if (rm == 4)
+            {
+                if (len >= count)
+                {
+                    return false;
+                }
+
+                const int base = b[len] & 7;
+                len++;
+
+                if (mod == 0 && base == 5)
+                {
+                    len += 4;
+                }
+            }
+            else if (mod == 0 && rm == 5)
+            {
+                len += 4;
+            }
+
+            len += mod == 1 ? 1 : mod == 2 ? 4 : 0;
+
+            if (op == 0xC7)
+            {
+                len += 4;
+            }
+        }
+        else
+        {
+            return false;
+        }
+
+        // направление команды должно совпасть с тем, что увидел процессор
+        const bool opWrites = op == 0x89 || op == 0xC7 || op == 0xA3;
+
+        if (len > count || opWrites != isWrite)
+        {
+            return false;
+        }
+
+        const uint64_t gpa = ma.Gpa;
+
+        // обращение через границу страницы — пусть разбирается эмулятор
+        if ((gpa & 0xFFF) > 0xFFC)
+        {
+            return false;
+        }
+
+        static const WHV_REGISTER_NAME gprNames[16] = { WHvX64RegisterRax, WHvX64RegisterRcx, WHvX64RegisterRdx, WHvX64RegisterRbx,
+            WHvX64RegisterRsp, WHvX64RegisterRbp, WHvX64RegisterRsi, WHvX64RegisterRdi,
+            WHvX64RegisterR8, WHvX64RegisterR9, WHvX64RegisterR10, WHvX64RegisterR11,
+            WHvX64RegisterR12, WHvX64RegisterR13, WHvX64RegisterR14, WHvX64RegisterR15 };
+
+        if (isWrite)
+        {
+            uint32_t value = 0;
+
+            if (op == 0xC7)
+            {
+                std::memcpy(&value, b + len - 4, 4);
+            }
+            else
+            {
+                WHV_REGISTER_VALUE r{};
+
+                if (FAILED(Get(&gprNames[reg], 1, &r)))
+                {
+                    return false;
+                }
+
+                value = (uint32_t)r.Reg64;
+            }
+
+            cpu->PhysWrite32(gpa, value);
+
+            const WHV_REGISTER_NAME ripName = WHvX64RegisterRip;
+            WHV_REGISTER_VALUE rip{};
+            rip.Reg64 = vpc.Rip + len;
+            return SUCCEEDED(Set(&ripName, 1, &rip));
+        }
+
+        // чтение: 32-битная запись в регистр обнуляет старшую половину (как у процессора)
+        const uint32_t value = cpu->PhysRead32(gpa);
+        const WHV_REGISTER_NAME names[2] = { gprNames[reg], WHvX64RegisterRip };
+        WHV_REGISTER_VALUE v[2] = {};
+        v[0].Reg64 = value;
+        v[1].Reg64 = vpc.Rip + len;
+        return SUCCEEDED(Set(names, 2, v));
     }
 
     // ---- обратные вызовы эмулятора инструкций (строковые IN/OUT, обращения к устройствам в памяти) ----
@@ -259,7 +425,7 @@ struct PcHyper::Impl
     static HRESULT CALLBACK MemoryCallback(VOID* ctx, WHV_EMULATOR_MEMORY_ACCESS_INFO* mem)
     {
         Impl* self = (Impl*)ctx;
-        PcCpu& c = self->m.cpu;
+        PcCpu& c = *self->cpu;
         uint64_t a = mem->GpaAddress;
 
         if (mem->Direction)
@@ -319,7 +485,7 @@ struct PcHyper::Impl
         Impl* self = (Impl*)ctx;
         WHV_TRANSLATE_GVA_RESULT r{};
 
-        HRESULT hr = self->api.TranslateGva(self->part, 0, gva, flags, &r, gpa);
+        HRESULT hr = self->api.TranslateGva(self->part, self->vp, gva, flags, &r, gpa);
 
         *result = r.ResultCode;
         return hr;
@@ -350,7 +516,7 @@ bool PcHyper::Available(std::string* why)
 }
 
 
-PcHyper::PcHyper(PcMachine& machine) : d(std::make_unique<Impl>(machine)) {}
+PcHyper::PcHyper(PcMachine& machine, int index, PcHyper* bsp) : d(std::make_unique<Impl>(machine, index, bsp)) {}
 
 
 PcHyper::~PcHyper() = default;
@@ -366,104 +532,117 @@ bool PcHyper::Start(std::string& error)
     const Api& api = d->api;
     PcMachine& m = d->m;
 
-    if (FAILED(api.CreatePartition(&d->part)))
+    // SMP: процессор 1.. — свой виртуальный процессор в разделе BSP (память, выходы, CPUID — общие)
+    if (d->owner)
     {
-        error = "WHvCreatePartition";
-        return false;
+        d->part = d->owner->d->part;
+        d->emuCpuid = d->owner->d->emuCpuid;
+        d->emuLeaves = d->owner->d->emuLeaves;
+        std::memcpy(d->hostMix, d->owner->d->hostMix, sizeof(d->hostMix));
+        excBitmap = d->owner->excBitmap;
     }
-
-    WHV_PARTITION_PROPERTY prop{};
-
-    prop.ProcessorCount = 1;
-    api.SetPartitionProperty(d->part, WHvPartitionPropertyCodeProcessorCount, &prop, sizeof(prop));
-
-    // выходы на CPUID (спрятать гипервизор и x2APIC), MSR (APIC), исключения (#UD — вызовы BIOS)
-    prop = {};
-    prop.ExtendedVmExits.X64CpuidExit = 1;
-    prop.ExtendedVmExits.X64MsrExit = 1;
-    prop.ExtendedVmExits.ExceptionExit = 1;
-
-    if (FAILED(api.SetPartitionProperty(d->part, WHvPartitionPropertyCodeExtendedVmExits, &prop, sizeof(prop))))
+    else
     {
-        error = "ExtendedVmExits";
-        return false;
-    }
+        if (FAILED(api.CreatePartition(&d->part)))
+        {
+            error = "WHvCreatePartition";
+            return false;
+        }
 
-    // CPUID с выходом: 1, 7, 0Dh, 80000001h (XSAVE/AVX прячутся — их состояние не переносится в снимок и на JIT);
-    // DIMOBOX_HV_EMUCPUID=1 — все листы отвечает эмулятор (тот же процессор, что и у JIT; отладка)
-    UINT32 leaves[] = { 0, 1, 2, 4, 7, 0xB, 0xD, 0x15, 0x16, 0x80000000, 0x80000001, 0x80000002, 0x80000003, 0x80000004, 0x80000008 };
-    char* emuCpuid = nullptr;
-    size_t emuCpuidLength = 0;
-    _dupenv_s(&emuCpuid, &emuCpuidLength, "DIMOBOX_HV_EMUCPUID");
-    d->emuCpuid = emuCpuid && emuCpuid[0] == '1' && emuCpuid[1] == 0;
+        WHV_PARTITION_PROPERTY prop{};
 
-    for (const char* p = emuCpuid && !d->emuCpuid ? emuCpuid : ""; *p; )
-    {
-        char* end = nullptr;
-        d->emuLeaves.push_back((uint32_t)std::strtoul(p, &end, 16));
-        p = *end ? end + 1 : end;
-    }
+        prop.ProcessorCount = (UINT32)m.cpuCount;
+        api.SetPartitionProperty(d->part, WHvPartitionPropertyCodeProcessorCount, &prop, sizeof(prop));
 
-    free(emuCpuid);
+        // выходы на CPUID (спрятать гипервизор и x2APIC), MSR (APIC), исключения (#UD — вызовы BIOS)
+        prop = {};
+        prop.ExtendedVmExits.X64CpuidExit = 1;
+        prop.ExtendedVmExits.X64MsrExit = 1;
+        prop.ExtendedVmExits.ExceptionExit = 1;
 
-    char* mix = nullptr;
-    size_t mixLength = 0;
-    _dupenv_s(&mix, &mixLength, "DIMOBOX_HV_MIX");
+        if (FAILED(api.SetPartitionProperty(d->part, WHvPartitionPropertyCodeExtendedVmExits, &prop, sizeof(prop))))
+        {
+            error = "ExtendedVmExits";
+            return false;
+        }
 
-    if (mix)
-    {
-        const char* p = mix;
+        // CPUID с выходом: 1, 7, 0Dh, 80000001h (XSAVE/AVX прячутся — их состояние не переносится в снимок и на JIT);
+        // DIMOBOX_HV_EMUCPUID=1 — все листы отвечает эмулятор (тот же процессор, что и у JIT; отладка)
+        UINT32 leaves[] = { 0, 1, 2, 4, 7, 0xB, 0xD, 0x15, 0x16, 0x80000000, 0x80000001, 0x80000002, 0x80000003, 0x80000004, 0x80000008 };
+        char* emuCpuid = nullptr;
+        size_t emuCpuidLength = 0;
+        _dupenv_s(&emuCpuid, &emuCpuidLength, "DIMOBOX_HV_EMUCPUID");
+        d->emuCpuid = emuCpuid && emuCpuid[0] == '1' && emuCpuid[1] == 0;
 
-        for (int i = 0; i < 4 && *p; i++)
+        for (const char* p = emuCpuid && !d->emuCpuid ? emuCpuid : ""; *p; )
         {
             char* end = nullptr;
-            d->hostMix[i] = (uint32_t)std::strtoul(p, &end, 16);
+            d->emuLeaves.push_back((uint32_t)std::strtoul(p, &end, 16));
             p = *end ? end + 1 : end;
         }
 
-        free(mix);
+        free(emuCpuid);
+
+        char* mix = nullptr;
+        size_t mixLength = 0;
+        _dupenv_s(&mix, &mixLength, "DIMOBOX_HV_MIX");
+
+        if (mix)
+        {
+            const char* p = mix;
+
+            for (int i = 0; i < 4 && *p; i++)
+            {
+                char* end = nullptr;
+                d->hostMix[i] = (uint32_t)std::strtoul(p, &end, 16);
+                p = *end ? end + 1 : end;
+            }
+
+            free(mix);
+        }
+        api.SetPartitionProperty(d->part, WHvPartitionPropertyCodeCpuidExitList, leaves, sizeof(leaves));
+
+        prop = {};
+        // #UD — вызовы BIOS (0F FF), #GP — служебный порт 5658h из кольца 3 (гостевые дополнения)
+        prop.ExceptionExitBitmap = (1ull << WHvX64ExceptionTypeInvalidOpcodeFault) | (1ull << WHvX64ExceptionTypeGeneralProtectionFault);
+        api.SetPartitionProperty(d->part, WHvPartitionPropertyCodeExceptionExitBitmap, &prop, sizeof(prop));
+        excBitmap = prop.ExceptionExitBitmap;
+
+        if (FAILED(api.SetupPartition(d->part)))
+        {
+            error = "WHvSetupPartition";
+            return false;
+        }
+
+        // память гостя целиком закреплена (без «подкачки по первому обращению» эмулятора)
+        size_t total = (size_t)m.TotalRam();
+
+        if (!VirtualAlloc(m.ram, total, MEM_COMMIT, PAGE_READWRITE))
+        {
+            error = "VirtualAlloc";
+            return false;
+        }
+
+        auto rwx = (WHV_MAP_GPA_RANGE_FLAGS)(WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute);
+        auto rx = (WHV_MAP_GPA_RANGE_FLAGS)(WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagExecute);
+
+        // 0..A0000 — ОЗУ; A0000..B0000 — окно VGA (плоскости, банки VESA) через выходы; B0000..C0000 — текст и 13h;
+        // C0000..100000 — ПЗУ (запись — через выходы); выше 1 МБ — ОЗУ; выше 4 ГБ — остаток ОЗУ
+        bool ok = d->Map(m.ram, 0, 0xA0000, rwx) &&
+            d->Map(m.ram + 0xB0000, 0xB0000, 0x10000, rwx) &&
+            d->Map(m.ram + 0xC0000, 0xC0000, 0x40000, rx) &&
+            d->Map(m.ram + 0x100000, 0x100000, m.ramSize - 0x100000, rwx) &&
+            d->Map(m.ram + m.ramSize, 0x100000000ull, m.highSize, rwx);
+
+        if (!ok)
+        {
+            error = "WHvMapGpaRange";
+            return false;
+        }
+
     }
-    api.SetPartitionProperty(d->part, WHvPartitionPropertyCodeCpuidExitList, leaves, sizeof(leaves));
 
-    prop = {};
-    // #UD — вызовы BIOS (0F FF), #GP — служебный порт 5658h из кольца 3 (гостевые дополнения)
-    prop.ExceptionExitBitmap = (1ull << WHvX64ExceptionTypeInvalidOpcodeFault) | (1ull << WHvX64ExceptionTypeGeneralProtectionFault);
-    api.SetPartitionProperty(d->part, WHvPartitionPropertyCodeExceptionExitBitmap, &prop, sizeof(prop));
-    excBitmap = prop.ExceptionExitBitmap;
-
-    if (FAILED(api.SetupPartition(d->part)))
-    {
-        error = "WHvSetupPartition";
-        return false;
-    }
-
-    // память гостя целиком закреплена (без «подкачки по первому обращению» эмулятора)
-    size_t total = (size_t)m.TotalRam();
-
-    if (!VirtualAlloc(m.ram, total, MEM_COMMIT, PAGE_READWRITE))
-    {
-        error = "VirtualAlloc";
-        return false;
-    }
-
-    auto rwx = (WHV_MAP_GPA_RANGE_FLAGS)(WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute);
-    auto rx = (WHV_MAP_GPA_RANGE_FLAGS)(WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagExecute);
-
-    // 0..A0000 — ОЗУ; A0000..B0000 — окно VGA (плоскости, банки VESA) через выходы; B0000..C0000 — текст и 13h;
-    // C0000..100000 — ПЗУ (запись — через выходы); выше 1 МБ — ОЗУ; выше 4 ГБ — остаток ОЗУ
-    bool ok = d->Map(m.ram, 0, 0xA0000, rwx) &&
-        d->Map(m.ram + 0xB0000, 0xB0000, 0x10000, rwx) &&
-        d->Map(m.ram + 0xC0000, 0xC0000, 0x40000, rx) &&
-        d->Map(m.ram + 0x100000, 0x100000, m.ramSize - 0x100000, rwx) &&
-        d->Map(m.ram + m.ramSize, 0x100000000ull, m.highSize, rwx);
-
-    if (!ok)
-    {
-        error = "WHvMapGpaRange";
-        return false;
-    }
-
-    if (FAILED(api.CreateVirtualProcessor(d->part, 0, 0)))
+    if (FAILED(api.CreateVirtualProcessor(d->part, d->vp, 0)))
     {
         error = "WHvCreateVirtualProcessor";
         return false;
@@ -505,7 +684,7 @@ bool PcHyper::Start(std::string& error)
                 // (Linux с HZ=300 и выше: паника «IO-APIC + timer doesn't work», остальным — рваные прерывания)
                 if (impl->inRun && (uint64_t)std::chrono::steady_clock::now().time_since_epoch().count() - impl->runStartMs.load() >= kickAfterTicks)
                 {
-                    impl->api.CancelRunVirtualProcessor(impl->part, 0, 0);
+                    impl->api.CancelRunVirtualProcessor(impl->part, impl->vp, 0);
                 }
             }
         });
@@ -517,7 +696,7 @@ bool PcHyper::Start(std::string& error)
 
 void PcHyper::LoadState()
 {
-    PcCpu& c = d->m.cpu;
+    PcCpu& c = *d->cpu;
     WHV_REGISTER_VALUE v[StateCount] = {};
 
     for (int i = 0; i < 16; i++)
@@ -606,7 +785,10 @@ void PcHyper::LoadState()
     {
         WHV_REGISTER_VALUE cr8{};
         const WHV_REGISTER_NAME cr8Name = WHvX64RegisterCr8;
-        cr8.Reg64 = (d->m.lapic.Read(0x80) >> 4) & 15;
+        {
+            PcMachine::DevLock lock(d->m);
+            cr8.Reg64 = (d->lapic->Read(0x80) >> 4) & 15;
+        }
         d->Set(&cr8Name, 1, &cr8);
     }
 
@@ -616,7 +798,7 @@ void PcHyper::LoadState()
 
 void PcHyper::SaveState()
 {
-    PcCpu& c = d->m.cpu;
+    PcCpu& c = *d->cpu;
     WHV_REGISTER_VALUE v[StateCount] = {};
 
     if (FAILED(d->Get(StateNames, StateCount, v)))
@@ -668,7 +850,8 @@ void PcHyper::SaveState()
 
         if (SUCCEEDED(d->Get(&cr8Name, 1, &cr8)))
         {
-            d->m.lapic.Write(0x80, (uint32_t)((cr8.Reg64 & 15) << 4));
+            PcMachine::DevLock lock(d->m);
+            d->lapic->Write(0x80, (uint32_t)((cr8.Reg64 & 15) << 4));
         }
     }
 
@@ -682,10 +865,18 @@ void PcHyper::Kick()
 {
     Impl& h = *d;
 
+    h.kickPending = true;
+
     if (h.inRun)
     {
-        h.api.CancelRunVirtualProcessor(h.part, 0, 0);
+        h.api.CancelRunVirtualProcessor(h.part, h.vp, 0);
     }
+}
+
+
+bool PcHyper::Halted() const
+{
+    return d->halted;
 }
 
 
@@ -700,7 +891,7 @@ bool PcHyper::ReadVirtual(uint64_t gva, void* out, uint32_t bytes)
         WHV_TRANSLATE_GVA_RESULT r{};
         WHV_GUEST_PHYSICAL_ADDRESS gpa = 0;
 
-        if (FAILED(api.TranslateGva(h.part, 0, gva + i, WHvTranslateGvaFlagValidateRead, &r, &gpa)) || r.ResultCode != WHvTranslateGvaResultSuccess)
+        if (FAILED(api.TranslateGva(h.part, h.vp, gva + i, WHvTranslateGvaFlagValidateRead, &r, &gpa)) || r.ResultCode != WHvTranslateGvaResultSuccess)
         {
             return false;
         }
@@ -719,14 +910,16 @@ bool PcHyper::Run()
     Impl& h = *d;
     PcMachine& m = h.m;
     const Api& api = h.api;
+    PcLapic& la = *h.lapic;     // LAPIC и PcCpu этого процессора (SMP)
+    PcCpu& cpu = *h.cpu;
 
     if (failed)
     {
         return false;
     }
 
-    // ОС перенесла буфер кадра (BAR0 видеокарты) — отобразить заново
-    if (m.lfb != h.mappedLfb || m.vram.size() != h.mappedLfbSize)
+    // ОС перенесла буфер кадра (BAR0 видеокарты) — отобразить заново (память раздела — забота BSP)
+    if (h.vp == 0 && (m.lfb != h.mappedLfb || m.vram.size() != h.mappedLfbSize))
     {
         if (h.mappedLfb)
         {
@@ -744,6 +937,7 @@ bool PcHyper::Run()
     }
 
     // окно A0000: что сейчас в нём должно быть видно
+    if (h.vp == 0)
     {
         uint8_t* want = nullptr;
 
@@ -779,14 +973,19 @@ bool PcHyper::Run()
     for (;;)
     {
         // забор от потока команд 3D — сразу, а не на такте устройств (под VT-x это ~16 мс)
-        if (m.vmsvga.enabled)
+        if (m.vmsvga.enabled && h.vp == 0)
         {
             m.vmsvga.ServiceIrq();
         }
 
+        // новость (Kick) до этой проверки учтена ею самой
+        h.kickPending = false;
+
         // прерывание от устройств: доставить, если гость готов; иначе попросить выход, когда будет готов
-        if (m.IrqPending() || m.lapic.Requested())
+        if (m.IrqPending(h.vp) || la.Requested())
         {
+            PcMachine::DevLock lock(m);
+
             const WHV_REGISTER_NAME names[] = { WHvX64RegisterRflags, WHvRegisterInterruptState, WHvRegisterPendingInterruption,
                 WHvX64RegisterEfer, WHvX64RegisterCr8 };
             WHV_REGISTER_VALUE v[5] = {};
@@ -797,12 +996,12 @@ bool PcHyper::Run()
                 // эмулируемого APIC берётся отсюда; иначе прерывание приходит на «закрытом» IRQL (взаимоблокировки)
                 if (v[3].Reg64 & 0x400)
                 {
-                    m.lapic.Write(0x80, (uint32_t)((v[4].Reg64 & 15) << 4));
+                    la.Write(0x80, (uint32_t)((v[4].Reg64 & 15) << 4));
                 }
 
-                bool open = m.IrqPending();
+                bool open = m.IrqPending(h.vp);
                 lastCr8 = v[4].Reg64;
-                trail[trailAt++ & 31] = (lastExitReason << 16) | ((uint32_t)(v[4].Reg64 & 15) << 8) | ((uint32_t)m.lapic.RequestedClass() << 4) | ((v[0].Reg64 & 0x200) ? 1 : 0) | (open ? 2 : 0);
+                trail[trailAt++ & 31] = (lastExitReason << 16) | ((uint32_t)(v[4].Reg64 & 15) << 8) | ((uint32_t)la.RequestedClass() << 4) | ((v[0].Reg64 & 0x200) ? 1 : 0) | (open ? 2 : 0);
                 if (!(v[0].Reg64 & 0x200)) irqBlocked[0]++;
                 if (v[1].InterruptState.InterruptShadow) irqBlocked[1]++;
                 if (v[2].PendingInterruption.InterruptionPending) irqBlocked[2]++;
@@ -822,9 +1021,10 @@ bool PcHyper::Run()
                     }
                 }
 
-                if (ready)
+                int vector = ready ? m.AcknowledgeIrq(h.vp) : -1;
+
+                if (vector >= 0)
                 {
-                    int vector = m.AcknowledgeIrq();
 
                     injected[vector & 0xFF]++;
 
@@ -848,12 +1048,12 @@ bool PcHyper::Run()
                     const WHV_REGISTER_NAME name = WHvX64RegisterDeliverabilityNotifications;
                     h.Set(&name, 1, &n);
                 }
-                else if ((v[3].Reg64 & 0x400) && m.lapic.Requested() && m.lapic.RequestedClass() > 0)
+                else if ((v[3].Reg64 & 0x400) && la.Requested() && la.RequestedClass() > 0)
                 {
                     // закрыто CR8 (IRQL): гость опускает его без выхода, и запрос ждал бы следующего таймера
                     // (диск под Windows x64 — миллисекунды на каждую операцию). Попросить выход, когда CR8 станет ниже
                     WHV_REGISTER_VALUE n{};
-                    n.DeliverabilityNotifications.InterruptPriority = (UINT64)m.lapic.RequestedClass();
+                    n.DeliverabilityNotifications.InterruptPriority = (UINT64)la.RequestedClass();
                     prioArmed++;
 
                     // IF = 0 (конец обработчика: mov cr8 и iret): снижение CR8 при запрещённых прерываниях выхода не даёт, а после
@@ -879,17 +1079,48 @@ bool PcHyper::Run()
         lastExitReason = 0;
         h.runStartMs = (uint64_t)std::chrono::steady_clock::now().time_since_epoch().count();
         h.inRun = true;
-        HRESULT hrRun = api.RunVirtualProcessor(h.part, 0, &exit, sizeof(exit));
+
+        // Kick пришёл после проверки прерываний, но до входа: проверить заново (отмена вызова, которого ещё нет, теряется)
+        if (h.kickPending)
+        {
+            h.inRun = false;
+            continue;
+        }
+
+        const auto runFrom = std::chrono::steady_clock::now();
+        HRESULT hrRun = api.RunVirtualProcessor(h.part, h.vp, &exit, sizeof(exit));
+        const auto runTo = std::chrono::steady_clock::now();
         h.inRun = false;
+
+        // отладка: время внутри гостя и у нас между входами (обработка выходов, устройства)
+        runNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(runTo - runFrom).count();
+
+        if (lastRunEnd.time_since_epoch().count())
+        {
+            const uint64_t d = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(runFrom - lastRunEnd).count();
+            outsideNs += d;
+            outsideByReason[lastSlot & 15] += d;
+        }
+
+        lastRunEnd = runTo;
 
         if (FAILED(hrRun))
         {
             failed = true;
-            failure = "WHvRunVirtualProcessor";
+            char code[32];
+            std::snprintf(code, sizeof(code), " %08lX vp %u", (unsigned long)hrRun, (unsigned)h.vp);
+            failure = std::string("WHvRunVirtualProcessor") + code;
             return false;
         }
 
         exits++;
+
+        // отладка: причины выходов (1 MMIO, 2 порт, 7 окно, 8 HLT; MSR/CPUID/исключение/RDTSC -> 10..13, отмена -> 15)
+        {
+            const uint32_t r = (uint32_t)exit.ExitReason;
+            lastSlot = r < 10 ? r : (r >= 0x1000 && r <= 0x1003) ? 10 + (r & 3) : r == 0x2001 ? 15 : 14;
+            reasonCount[lastSlot]++;
+        }
 
         const WHV_VP_EXIT_CONTEXT& vp = exit.VpContext;
 
@@ -902,7 +1133,9 @@ bool PcHyper::Run()
             uint64_t want = !lma ? (1ull << WHvX64ExceptionTypeInvalidOpcodeFault) | (1ull << WHvX64ExceptionTypeGeneralProtectionFault)
                 : (1ull << WHvX64ExceptionTypeGeneralProtectionFault);      // всегда: выход в кольцо 3 идёт без выхода к нам, а порт спрашивают оттуда
 
-            if (want != excBitmap)
+            // свойство раздела — общее для всех процессоров: меняет только BSP (AP ловушки BIOS не вызывают;
+            // перещёлкивание маски с двух процессоров во время работы ломало вызов RunVirtualProcessor)
+            if (want != excBitmap && h.vp == 0)
             {
                 WHV_PARTITION_PROPERTY xp{};
                 xp.ExceptionExitBitmap = want;
@@ -925,7 +1158,7 @@ bool PcHyper::Run()
                 return false;
             }
 
-            PcCpu& c = m.cpu;
+            PcCpu& c = cpu;
             uint64_t save[4] = { c.g[0], c.g[1], c.g[2], c.g[3] };
 
             for (int i = 0; i < 4; i++)
@@ -978,6 +1211,8 @@ bool PcHyper::Run()
             }
             else if (!io.AccessInfo.StringOp)
             {
+                const auto portFrom = std::chrono::steady_clock::now();
+
                 // обычный IN/OUT — без эмулятора инструкций
                 int size = io.AccessInfo.AccessSize;
                 uint64_t mask = size == 1 ? 0xFF : size == 2 ? 0xFFFF : 0xFFFFFFFF;
@@ -998,6 +1233,7 @@ bool PcHyper::Run()
                 v[0].Reg64 = rax;
                 v[1].Reg64 = vp.Rip + vp.InstructionLength;
                 h.Set(names, 2, v);
+                portNs[io.PortNumber] += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - portFrom).count();
 
                 if (video && io.AccessInfo.IsWrite)
                 {
@@ -1034,7 +1270,7 @@ bool PcHyper::Run()
 
             // TPR APIC в 64-битном режиме — тот же регистр, что CR8 (HAL Windows 7 пишет то в CR8, то в FEE00080h)
             const WHV_REGISTER_NAME cr8Name = WHvX64RegisterCr8;
-            bool tprAccess = vp.ExecutionState.EferLma && (exit.MemoryAccess.Gpa & ~0xFFFull) == m.lapic.Base() &&
+            bool tprAccess = vp.ExecutionState.EferLma && (exit.MemoryAccess.Gpa & ~0xFFFull) == la.Base() &&
                 (exit.MemoryAccess.Gpa & 0xFF0) == 0x80;
 
             if (tprAccess)
@@ -1043,11 +1279,16 @@ bool PcHyper::Run()
 
                 if (SUCCEEDED(h.Get(&cr8Name, 1, &cr8)))
                 {
-                    m.lapic.Write(0x80, (uint32_t)((cr8.Reg64 & 15) << 4));
+                    PcMachine::DevLock lock(m);
+                    la.Write(0x80, (uint32_t)((cr8.Reg64 & 15) << 4));
                 }
             }
 
-            if (FAILED(api.EmulatorTryMmio(h.emu, &h, &vp, &exit.MemoryAccess, &status)) || !status.EmulationSuccessful)
+            if (h.FastMmio32(vp, exit.MemoryAccess))
+            {
+                fastMmio++;
+            }
+            else if (FAILED(api.EmulatorTryMmio(h.emu, &h, &vp, &exit.MemoryAccess, &status)) || !status.EmulationSuccessful)
             {
                 failed = true;
                 failure = "MMIO at " + std::to_string(exit.MemoryAccess.Gpa);
@@ -1057,7 +1298,10 @@ bool PcHyper::Run()
             if (tprAccess)
             {
                 WHV_REGISTER_VALUE cr8{};
-                cr8.Reg64 = (m.lapic.Read(0x80) >> 4) & 15;
+                {
+                    PcMachine::DevLock lock(m);
+                    cr8.Reg64 = (la.Read(0x80) >> 4) & 15;
+                }
                 h.Set(&cr8Name, 1, &cr8);
             }
             break;
@@ -1068,7 +1312,7 @@ bool PcHyper::Run()
 
             // HLT, а запрос уже есть: доставить сразу. Иначе пауза до следующего такта устройств, за неё снова приходит RTC (вектор
             // D2, 1024 Гц) и всегда оказывается старше ждущих D1 и клавиатуры — Win7 x64 «висла» через минуты после входа
-            if (m.lapic.Requested() || m.IrqPending())
+            if (la.Requested() || m.IrqPending(h.vp))
             {
                 break;
             }
@@ -1090,9 +1334,10 @@ bool PcHyper::Run()
             uint32_t leaf = (uint32_t)q.Rax;
             uint64_t a = q.DefaultResultRax, b = q.DefaultResultRbx, cc = q.DefaultResultRcx, dd = q.DefaultResultRdx;
 
-            if (d->emuCpuid || std::find(d->emuLeaves.begin(), d->emuLeaves.end(), leaf) != d->emuLeaves.end())
+            if (d->emuCpuid || std::find(d->emuLeaves.begin(), d->emuLeaves.end(), leaf) != d->emuLeaves.end() ||
+                (m.cpuCount > 1 && (leaf == 4 || leaf == 0xB)))
             {
-                PcCpu& c = m.cpu;
+                PcCpu& c = cpu;
                 uint64_t saved[4] = { c.g[0], c.g[1], c.g[2], c.g[3] };
 
                 c.g[0] = leaf;
@@ -1117,8 +1362,9 @@ bool PcHyper::Run()
                 // без VMX, x2APIC, TSC-deadline, MONITOR и бита «работаю под гипервизором»: Windows не ищет Hyper-V
                 cc &= ~((1ull << 5) | (1ull << 21) | (1ull << 24) | (1ull << 3) | (1ull << 31));
 
-                // один процессор с APIC ID 0 (как у APIC эмулятора)
-                b = (b & 0xFFFF) | (1ull << 16);
+                // процессоров — как у машины, APIC ID — номер процессора (как у APIC эмулятора); HTT — при нескольких
+                b = (b & 0xFFFF) | ((uint64_t)m.cpuCount << 16) | ((uint64_t)h.vp << 24);
+                dd = m.cpuCount > 1 ? (dd | (1ull << 28)) : dd;
             }
             else if (leaf == 7)
             {
@@ -1161,12 +1407,13 @@ bool PcHyper::Run()
 
                 if (q.MsrNumber == 0x1B)
                 {
-                    m.lapic.SetBaseMsr(written);
+                    PcMachine::DevLock lock(m);
+                    la.SetBaseMsr(written);
                 }
             }
             else if (q.MsrNumber == 0x1B)
             {
-                value = m.lapic.baseMsr;
+                value = la.baseMsr;
             }
 
             const WHV_REGISTER_NAME names[] = { WHvX64RegisterRax, WHvX64RegisterRdx, WHvX64RegisterRip };
@@ -1195,12 +1442,12 @@ bool PcHyper::Run()
                 WHV_GUEST_PHYSICAL_ADDRESS gpa = 0;
                 uint64_t lin = vp.Cs.Base + vp.Rip;
 
-                if (SUCCEEDED(api.TranslateGva(h.part, 0, lin, WHvTranslateGvaFlagValidateRead, &r, &gpa)) &&
+                if (SUCCEEDED(api.TranslateGva(h.part, h.vp, lin, WHvTranslateGvaFlagValidateRead, &r, &gpa)) &&
                     r.ResultCode == WHvTranslateGvaResultSuccess)
                 {
                     for (int i = 0; i < 3; i++)
                     {
-                        bytes[i] = m.cpu.PhysRead8(gpa + i);
+                        bytes[i] = cpu.PhysRead8(gpa + i);
                     }
 
                     have = true;
@@ -1212,7 +1459,7 @@ bool PcHyper::Run()
                 // вызов BIOS: обработчик работает с регистрами PcCpu
                 SaveState();
 
-                PcCpu& c = m.cpu;
+                PcCpu& c = cpu;
                 uint64_t rip = vp.Rip;
 
                 c.startEip = (uint32_t)rip;

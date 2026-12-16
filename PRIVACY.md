@@ -1,6 +1,6 @@
 # Permissions, networking, and data
 
-This document describes the [public source](https://github.com/Dimobox-official/Dimobox-Virtual-PC) used to produce GitHub Actions verification builds.
+This document describes the 2.9.3 GPU test build.
 
 ## Android
 
@@ -9,6 +9,8 @@ This document describes the [public source](https://github.com/Dimobox-official/
 | Internet and network state | Guest networking, downloads, and the built-in browser. |
 | File access | VM disk images and shared folders. The Android file picker grants access to the selected URI. For shared folders outside the app directory, Android may ask for All files access. Older Android versions use the standard storage permission. |
 | Foreground service and notifications | Keeps the VM running in the background and shows its notification. |
+| USB host | Android prompts for access to a connected device before passthrough. |
+| Overlay and battery optimization settings | The manifest declares these special permissions. Android controls access. |
 | Vibration | Haptic feedback from on-screen controls. |
 | Android backup | The manifest permits system backups. Backup behavior depends on the device settings and Android version. |
 

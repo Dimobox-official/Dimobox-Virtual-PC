@@ -3,6 +3,8 @@
 #include "PcMachine.h"
 #include "PcShell.h"
 #include "PcBootLogo.h"
+#include "Lang.h"
+#include "PcGuiText.h"
 
 #include <algorithm>
 #include <cctype>
@@ -36,7 +38,7 @@ namespace
         CmdTaskFiles = 3000,
         CmdTaskApp = 3150,          // + номер приложения
         CmdClose = 3170,            // + номер окна
-        CmdNoteNew = 3100, CmdNoteOpen, CmdNoteSave, CmdNoteSaveAs,
+        CmdNoteNew = 3100, CmdNoteOpen, CmdNoteSave, CmdNoteSaveAs, CmdNoteRun,
         CmdMinesNew = 3200,
         CmdSong = 3300,             // + номер мелодии
         CmdWinMin = 3700,           // + номер окна: свернуть
@@ -49,18 +51,18 @@ namespace
         CmdMedia = 4000,            // фото 4000.., плеер 4020.. (плейлист 4100..), видео 4070..
     };
 
-    const char* const AppTitles[14] = { "Notepad", "Minesweeper", "Console", "Music", "Calculator", "System", "Browser", "Paint", "Clock", "Snake",
-        "Photos", "Player", "Video", "Settings" };
+    const char* const AppTitles[19] = { "Notepad", "Minesweeper", "Console", "Music", "Calculator", "System", "Browser", "Paint", "Clock", "Snake",
+        "Photos", "Player", "Video", "Settings", "Application", "Application", "Application", "Application", "App Store" };
 
     // значки приложений: цвет и символ; последний (10) — файловый менеджер
-    const uint32_t AppColors[15] = { 0x3D8BE8, 0x6B7A8F, 0x1E2633, 0xE0533D, 0x3AA867, 0x8A5BD6, 0x1F9BD1, 0xD9468F, 0x5C6BC0, 0x43A047,
-        0x00A99D, 0xF57C00, 0xC62828, 0x546E7A, 0xE8A23D };
+    const uint32_t AppColors[20] = { 0x3D8BE8, 0x6B7A8F, 0x1E2633, 0xE0533D, 0x3AA867, 0x8A5BD6, 0x1F9BD1, 0xD9468F, 0x5C6BC0, 0x43A047,
+        0x00A99D, 0xF57C00, 0xC62828, 0x546E7A, 0x008C96, 0x008C96, 0x008C96, 0x008C96, 0x25A36F, 0xE8A23D };
 
-    const char* const AppGlyphs[15] = { "\xF0", "*", ">_", "\x0E", "=", "i", "@", "~", "\x0F", "S", "\xDB", "\x0D", "\x10", "\x0F", "\x04" };
+    const char* const AppGlyphs[20] = { "≡", "*", ">_", "\x0E", "=", "i", "@", "~", "\x0F", "S", "\xDB", "\x0D", "\x10", "\x0F", "A", "A", "A", "A", "+", "\x04" };
 
     // файловый менеджер в меню «Пуск» и на рабочем столе
     const int FilesItem = 50;
-    const int FilesIcon = 14;
+    const int FilesIcon = 19;
 
     // меню «Пуск» и значки рабочего стола
     enum
@@ -76,17 +78,17 @@ namespace
     // окно, которому принадлежит кнопка
     int OwnerOf(int command)
     {
-        if (command >= CmdClose && command < CmdClose + 14)
+        if (command >= CmdClose && command < CmdClose + PcCoreGui::AppCount)
         {
             return command - CmdClose;
         }
 
-        if (command >= CmdWinMin && command < CmdWinMin + 14)
+        if (command >= CmdWinMin && command < CmdWinMin + PcCoreGui::AppCount)
         {
             return command - CmdWinMin;
         }
 
-        if (command >= CmdWinMax && command < CmdWinMax + 14)
+        if (command >= CmdWinMax && command < CmdWinMax + PcCoreGui::AppCount)
         {
             return command - CmdWinMax;
         }
@@ -110,6 +112,8 @@ namespace
         {
             return 13;
         }
+
+        if (command >= 4600 && command < 4700) return 18;
 
         if (command >= CmdBrowser && command < CmdBrowser + 100)
         {
@@ -448,8 +452,8 @@ void PcCoreGui::OpenApp(App app)
 
     if (!win.open)
     {
-        static const int sizes[14][2] = { { 520, 340 }, { 9 * 20 + 24, 9 * 20 + 74 }, { 560, 320 }, { 340, 330 }, { 236, 300 }, { 460, 330 },
-            { 680, 470 }, { 560, 420 }, { 300, 340 }, { 24 * 14 + 8, 18 * 14 + 66 }, { 620, 460 }, { 420, 430 }, { 660, 470 }, { 470, 430 } };
+        static const int sizes[19][2] = { { 520, 340 }, { 9 * 20 + 24, 9 * 20 + 74 }, { 560, 320 }, { 340, 330 }, { 236, 300 }, { 460, 330 },
+            { 680, 470 }, { 560, 420 }, { 300, 340 }, { 24 * 14 + 8, 18 * 14 + 66 }, { 620, 460 }, { 420, 430 }, { 660, 470 }, { 470, 520 }, { 640, 440 }, { 640, 440 }, { 640, 440 }, { 640, 440 }, { 700, 480 } };
 
         win.w = std::min(sizes[index][0], width - 20);
         win.h = std::min(sizes[index][1], Bottom() - 20);
@@ -552,6 +556,8 @@ void PcCoreGui::CloseApp(int index)
         dragWindow = -1;
         resizeEdges = 0;
     }
+
+    if ((index >= (int)App::External && index < (int)App::External + 4)) externalApps[index - (int)App::External].reset();
 
     windows[index].maximized = false;
 
@@ -679,9 +685,11 @@ void PcCoreGui::DrawTaskbar()
             continue;
         }
 
-        int w = std::min(taskWidth, std::min(120, TextWidth(AppTitles[i]) + 24));
+        std::string label = (i >= (int)App::External && i < (int)App::External + 4) && externalApps[i - (int)App::External] ?
+            externalApps[i - (int)App::External]->title : AppTitles[i];
+        int w = std::min(taskWidth, std::min(120, TextWidth(label) + 24));
 
-        TaskButton(x, y + 3, w, AppTitles[i], focus == i, CmdTaskApp + i);
+        TaskButton(x, y + 3, w, label, focus == i, CmdTaskApp + i);
         x += w + 4;
     }
 
@@ -732,10 +740,17 @@ void PcCoreGui::DrawWindow(int index)
     Gradient(win.x, win.y, win.w, TitleHeight + 3, active ? accentTop : 0xB9C2CE, active ? accentBottom : 0xA3ADBB);
 
     // значок приложения в заголовке
-    Fill(win.x + 6, win.y + 5, 14, 14, AppColors[index]);
-    Text(win.x + 13 - TextWidth(AppGlyphs[index]) / 2, win.y + 4, AppGlyphs[index], White);
+    if (index >= (int)App::External && index < (int)App::External + 4 && externalApps[index - (int)App::External] &&
+        !externalPath[index - (int)App::External].empty())
+    {
+        DrawDappIcon(externalDrive[index - (int)App::External], externalPath[index - (int)App::External], win.x + 5, win.y + 4, 17);
+    }
+    else
+    {
+        DrawIcon(AppIconKind(index), win.x + 5, win.y + 4, 17, AppColors[index]);
+    }
 
-    std::string title = AppTitles[index];
+    std::string title = (index >= (int)App::External && index < (int)App::External + 4) && externalApps[index - (int)App::External] ? externalApps[index - (int)App::External]->title : AppTitles[index];
 
     if (index == (int)App::Notepad)
     {
@@ -789,7 +804,8 @@ void PcCoreGui::DrawWindow(int index)
     textClipW = w;
     textClipH = h;
 
-    switch ((App)index)
+    if ((index >= (int)App::External && index < (int)App::External + 4)) DrawExternal(index, x, y, w, h);
+    else switch ((App)index)
     {
     case App::Notepad: DrawNotepad(x, y, w, h); break;
     case App::Mines: DrawMines(x, y, w, h); break;
@@ -805,6 +821,7 @@ void PcCoreGui::DrawWindow(int index)
     case App::Player: DrawPlayer(x, y, w, h); break;
     case App::Video: DrawVideo(x, y, w, h); break;
     case App::Settings: DrawSettings(x, y, w, h); break;
+    case App::Store: DrawStore(x, y, w, h); break;
     }
 
     textClipX = oldClipX;
@@ -826,11 +843,18 @@ void PcCoreGui::DrawNotepad(int x, int y, int w, int h)
 
     for (const auto& t : tools)
     {
-        int bw = (int)std::strlen(t.first) * 8 + 14;
+        int bw = TextWidth(t.first) + 14;
 
         DrawButton(bx, y + 2, bw, 20, t.first, false);
         appButtons.push_back({ bx, y + 2, bw, 20, t.second, t.first });
         bx += bw + 5;
+    }
+
+    if (notePath.size() >= 5 && notePath.substr(notePath.size() - 5) == ".dapp")
+    {
+        int bw = TextWidth("Run") + 16;
+        DrawButton(bx, y + 2, bw, 20, "Run", false);
+        appButtons.push_back({bx, y + 2, bw, 20, CmdNoteRun, "Run"});
     }
 
     int top = y + 26;
@@ -1117,6 +1141,14 @@ bool PcCoreGui::AppMouse(int x, int y, bool leftDown, bool rightDown, bool leftU
         return true;
     }
 
+    if (leftUp && (focus >= (int)App::External && focus < (int)App::External + 4) && externalApps[focus - (int)App::External])
+    {
+        int cx, cy, cw, ch;
+        Client(focus, cx, cy, cw, ch);
+        if (x < cx || y < cy || x >= cx + cw || y >= cy + ch)
+            externalApps[focus - (int)App::External]->Mouse(-1, -1, mouseButtons);
+    }
+
     // контекстное меню: щелчок по пункту или мимо (меню закрывается)
     if (contextOpen && (leftDown || rightDown))
     {
@@ -1125,7 +1157,7 @@ bool PcCoreGui::AppMouse(int x, int y, bool leftDown, bool rightDown, bool leftU
     }
 
     // правая кнопка: меню для файла, окна, рабочего стола или панели задач (в сапёре — флажок)
-    if (rightDown && WindowAt(x, y) != (int)App::Mines && dialog == Dialog::None)
+    if (rightDown && WindowAt(x, y) != (int)App::Mines && WindowAt(x, y) < (int)App::External && dialog == Dialog::None)
     {
         OpenContextMenu(x, y);
         return true;
@@ -1247,7 +1279,7 @@ bool PcCoreGui::AppMouse(int x, int y, bool leftDown, bool rightDown, bool leftU
     {
         for (const Button& b : appButtons)
         {
-            if (b.command >= CmdIcon && b.command < CmdIcon + 60 &&
+            if (b.command >= CmdIcon && b.command < CmdIcon + 90 &&
                 x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h)
             {
                 int icon = b.command - CmdIcon;
@@ -1260,7 +1292,12 @@ bool PcCoreGui::AppMouse(int x, int y, bool leftDown, bool rightDown, bool leftU
 
                 if (icon == desktopSelected && now - lastIconMs < 500)
                 {
-                    AppCommand(CmdMenu + icon);
+                    if (icon >= 70 && icon < 90 && (size_t)(icon - 70) < installedApps.size())
+                    {
+                        const InstalledApp app = installedApps[(size_t)(icon - 70)];
+                        OpenExternal(app.drive, app.path);
+                    }
+                    else AppCommand(CmdMenu + icon);
                     desktopSelected = -1;
                 }
                 else
@@ -1393,7 +1430,13 @@ bool PcCoreGui::AppMouse(int x, int y, bool leftDown, bool rightDown, bool leftU
 
     Client(index, cx, cy, cw, ch);
 
-    if (index == (int)App::Mines)
+    if ((index >= (int)App::External && index < (int)App::External + 4) && externalApps[index - (int)App::External])
+    {
+        if (x >= cx && y >= cy && x < cx + cw && y < cy + ch)
+            externalApps[index - (int)App::External]->Mouse(x - cx, y - cy, mouseButtons);
+        dirty = true;
+    }
+    else if (index == (int)App::Mines)
     {
         int gx = cx + (cw - MineCols * 20) / 2;
         int gy = cy + 36;
@@ -1445,6 +1488,8 @@ bool PcCoreGui::AppMouse(int x, int y, bool leftDown, bool rightDown, bool leftU
 
 void PcCoreGui::AppCommand(int command)
 {
+    if (command >= 4600 && command < 4700) { StoreCommand(command - 4600); return; }
+
     dirty = true;
 
     if (command == CmdTaskFiles)
@@ -1486,14 +1531,21 @@ void PcCoreGui::AppCommand(int command)
     if (command == CmdStart)
     {
         startOpen = !startOpen;
+        if (startOpen) startAppOffset = 0;
         return;
     }
 
     if (command >= CmdMenu && command < CmdMenu + 100)
     {
-        startOpen = false;
-
         int item = command - CmdMenu;
+        if (item == 64 || item == 65)
+        {
+            if (item == 64) startAppOffset = startAppOffset >= startAppCount ? startAppOffset - startAppCount : 0;
+            else if (startAppOffset + startAppCount < installedApps.size()) startAppOffset += startAppCount;
+            dirty = true;
+            return;
+        }
+        startOpen = false;
 
         if (item < AppCount)
         {
@@ -1502,6 +1554,15 @@ void PcCoreGui::AppCommand(int command)
         else if (item == FilesItem)
         {
             FocusFiles();
+        }
+        else if (item >= 70 && item < 90)
+        {
+            const size_t index = startAppOffset + (size_t)(item - 70);
+            if (index < installedApps.size())
+            {
+                InstalledApp a = installedApps[index];
+                OpenExternal(a.drive, a.path);
+            }
         }
         else if (item == 60)
         {
@@ -1566,6 +1627,9 @@ void PcCoreGui::AppCommand(int command)
     case CmdNoteNew: NoteNew(); return;
     case CmdNoteOpen: NoteOpenSelected(); return;
     case CmdNoteSave: NoteSave(); return;
+    case CmdNoteRun:
+        if (NoteSave()) OpenExternal(noteDrive, notePath);
+        return;
     case CmdNoteSaveAs:
         noteNaming = true;
         noteName.clear();
@@ -1633,8 +1697,15 @@ bool PcCoreGui::AppKey(uint16_t key)
     }
 
     uint8_t ascii = (uint8_t)key;
+    if ((focus >= (int)App::External && focus < (int)App::External + 4))
+    {
+        auto& app = externalApps[focus - (int)App::External];
+        if (app) app->Key(key);
+        dirty = true;
+        return true;
+    }
 
-    if (ascii == 27 && !(focus == (int)App::Notepad && noteNaming) && !(focus == (int)App::Browser && (browserEditing || webFieldFocus >= 0)))
+    if (ascii == 27 && focus < (int)App::External && !(focus == (int)App::Notepad && noteNaming) && !(focus == (int)App::Browser && (browserEditing || webFieldFocus >= 0)))
     {
         CloseApp(focus);
         return true;
@@ -1733,7 +1804,13 @@ void PcCoreGui::AppsTick()
         }
     }
 
+    StoreTick();
     uint64_t now = NowMs();
+    if (std::any_of(std::begin(externalApps), std::end(externalApps), [](const auto& app) { return app != nullptr; }) && now - externalFrameMs >= 33)
+    {
+        externalFrameMs = now;
+        dirty = true;
+    }
 
     // мелодия
     if (melodyIndex >= 0)
@@ -2522,21 +2599,26 @@ void PcCoreGui::DrawDesktop()
     // значки: Files, затем приложения (столбцы по высоте экрана) или по имени; свои места — после перетаскивания
     LoadIcons();
 
-    int order[15] = { FilesIcon, 0, 6, 10, 11, 12, 7, 2, 3, 4, 8, 1, 9, 5, 13 };
+    int order[16] = { FilesIcon, 0, 6, 10, 11, 12, 7, 2, 3, 4, 8, 1, 9, 5, 13, 18 };
     auto title = [](int app) { return std::string(app == FilesIcon ? "Files" : AppTitles[app]); };
 
     if (iconSort == 1)
     {
-        std::sort(order, order + 15, [&](int a, int b) { return title(a) < title(b); });
+        std::sort(order, order + 16, [&](int a, int b) { return title(a) < title(b); });
     }
 
     int s = iconSize;
     int cellW = s + 60, cellH = s + 46;
     int perColumn = std::max(1, (Bottom() - 16) / cellH);
 
-    for (int k = 0; k < 15; k++)
+    // установленные приложения (.dapp) — после встроенных, значки 70..89
+    ScanInstalled();
+    int total = 16 + (int)std::min<size_t>(installedApps.size(), 20);
+
+    for (int k = 0; k < total; k++)
     {
-        int app = order[k];
+        bool dapp = k >= 16;
+        int app = dapp ? 70 + (k - 16) : order[k];
         int id = app == FilesIcon ? FilesItem : app;
         int x = iconPos[app][0] >= 0 ? iconPos[app][0] : 16 + (k / perColumn) * (cellW + 8);
         int y = iconPos[app][0] >= 0 ? iconPos[app][1] : 16 + (k % perColumn) * cellH;
@@ -2549,20 +2631,37 @@ void PcCoreGui::DrawDesktop()
         }
 
         int ix = x + (cellW - 8 - s) / 2;
+        std::string label;
 
-        Gradient(ix, y, s, s, AppColors[app] | 0x202020, AppColors[app]);
-        Fill(ix, y + s - 1, s, 1, 0x101820);
+        if (dapp)
+        {
+            const InstalledApp& a = installedApps[(size_t)(k - 16)];
+            DrawDappIcon(a.drive, a.path, ix, y, s);
+            label = a.title;
+        }
+        else
+        {
+            DrawIcon(app == FilesIcon ? (int)IconKind::Folder : AppIconKind(app), ix, y, s, AppColors[app]);
+            label = title(app);
+        }
 
-        std::string glyph = AppGlyphs[app];
-        int gs = s >= 48 ? 2 : 1;
-
-        TextStyle(ix + s / 2 - TextWidth(glyph, gs) / 2, y + s / 2 - 8 * gs, glyph, White, gs);
-
-        std::string label = title(app);
         int cx = x + (cellW - 8) / 2;
 
-        Text(cx - TextWidth(label) / 2 + 1, y + s + 7, label, 0x101820);
-        Text(cx - TextWidth(label) / 2, y + s + 6, label, White);
+        {
+            PcGuiText::Utf8Scope utf8(dapp);
+
+            // длинное название — с многоточием по ширине ячейки
+            while (label.size() > 3 && TextWidth(label) > cellW + 4)
+            {
+                size_t cut = label.size() - 1;
+                while (cut > 0 && ((unsigned char)label[cut] & 0xC0) == 0x80) cut--;
+                label = label.substr(0, cut);
+                if (TextWidth(label + "...") <= cellW + 4) { label += "..."; break; }
+            }
+
+            Text(cx - TextWidth(label) / 2 + 1, y + s + 7, label, 0x101820);
+            Text(cx - TextWidth(label) / 2, y + s + 6, label, White);
+        }
 
         appButtons.push_back({ x - 4, y - 4, cellW, cellH - 6, CmdIcon + id, label });
     }
@@ -2583,9 +2682,29 @@ void PcCoreGui::DrawStartMenu()
     std::vector<Item> items =
     {
         { FilesItem, "Files" }, { 0, "Notepad" }, { 6, "Browser" }, { 10, "Photos" }, { 11, "Player" }, { 12, "Video" }, { 7, "Paint" },
-        { 2, "Console" }, { 3, "Music" }, { 4, "Calculator" }, { 8, "Clock" }, { 1, "Minesweeper" }, { 9, "Snake" }, { 5, "System" }, { 13, "Settings" },
-        { -1, "" }, { 60, consoleLabel.c_str() },
+        { 2, "Console" }, { 3, "Music" }, { 4, "Calculator" }, { 8, "Clock" }, { 1, "Minesweeper" }, { 9, "Snake" }, { 5, "System" }, { 13, "Settings" }, { 18, "App Store" },
     };
+
+    // Установленные приложения показываем страницами, последние установки идут первыми.
+    ScanInstalled();
+
+    if (!installedApps.empty())
+    {
+        items.push_back({ -1, "" });
+
+        startAppCount = (size_t)std::clamp((Bottom() - 54) / 16 - 24, 1, 8);
+        if (startAppOffset >= installedApps.size()) startAppOffset = 0;
+        const size_t end = std::min(startAppOffset + startAppCount, installedApps.size());
+        for (size_t i = startAppOffset; i < end; ++i)
+        {
+            items.push_back({ 70 + (int)(i - startAppOffset), installedApps[i].title.c_str() });
+        }
+        if (startAppOffset > 0) items.push_back({ 64, "< Previous apps" });
+        if (end < installedApps.size()) items.push_back({ 65, "More apps >" });
+    }
+
+    items.push_back({ -1, "" });
+    items.push_back({ 60, consoleLabel.c_str() });
 
     if (host.HasSetup())
     {
@@ -2640,11 +2759,18 @@ void PcCoreGui::DrawStartMenu()
         {
             int icon = it.id == FilesItem ? FilesIcon : it.id;
 
-            Fill(x + 12, iy + (ih - 16) / 2, 16, 16, AppColors[icon]);
-            Text(x + 20 - TextWidth(AppGlyphs[icon]) / 2, iy + (ih - 16) / 2, AppGlyphs[icon], Dk(White));
+            DrawIcon(it.id == FilesItem ? (int)IconKind::Folder : AppIconKind(icon), x + 11, iy + (ih - 18) / 2, 18, AppColors[icon]);
+        }
+        else if (it.id >= 70 && it.id < 90 && startAppOffset + (size_t)(it.id - 70) < installedApps.size())
+        {
+            const InstalledApp& a = installedApps[startAppOffset + (size_t)(it.id - 70)];
+            DrawDappIcon(a.drive, a.path, x + 11, iy + (ih - 18) / 2, 18);
         }
 
-        Text(x + 38, iy + (ih - 16) / 2, it.label, Dk(White));
+        {
+            PcGuiText::Utf8Scope utf8(it.id >= 70 && it.id < 90);
+            Text(x + 38, iy + (ih - 16) / 2, it.label, Dk(White));
+        }
 
         appButtons.push_back({ x, iy, w, ih, CmdMenu + it.id, it.label });
 

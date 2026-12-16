@@ -1,4 +1,6 @@
 #include "PcTest.h"
+#include "PcState.h"
+#include "VmConfig.h"
 #include "PcMachine.h"
 #include "PcHyper.h"
 #include "PcDemo.h"
@@ -10,6 +12,7 @@
 #include "PcHttp.h"
 #include "PcVolume.h"
 #include "PcShared.h"
+#include "PcUsbDisk.h"
 #include "PcBootLogo.h"
 #include "PcProfile.h"
 #include "Lang.h"
@@ -626,6 +629,125 @@ namespace
             uint32_t v;
             std::memcpy(&v, m->ram + 0x4F4, 4);
             Check(v == 0xCAFEBABE && m->cpu.ProtectedMode() && m->cpu.seg[PcCpu::CS].big, "pm: switch to 32-bit protected mode");
+        }
+
+        {
+            // быстрый путь StringOp: REP MOVSD через границы страниц (приёмник не выровнен), REP MOVSB с наложением
+            // (процессор размножает байт), REP STOSW до стыка страниц
+            auto ms = NewMachine();
+            X86Emitter e(0x7C00);
+            EmitEnterPm(e);
+            e.Byte(0xFC);                                        // cld
+            e.Byte(0xBE); e.Dword(0x30004);                      // mov esi, 30004h
+            e.Byte(0xBF); e.Dword(0x41002);                      // mov edi, 41002h
+            e.Byte(0xB9); e.Dword(0xBF0);                        // mov ecx, BF0h (двойных слов)
+            e.Bytes({ 0xF3, 0xA5 });                             // rep movsd
+            e.Bytes({ 0x89, 0x35 }); e.Dword(0x4E0);             // mov [4E0h], esi
+            e.Bytes({ 0x89, 0x3D }); e.Dword(0x4E4);             // mov [4E4h], edi
+            e.Byte(0xBE); e.Dword(0x50000);
+            e.Byte(0xBF); e.Dword(0x50001);
+            e.Byte(0xB9); e.Dword(31);
+            e.Bytes({ 0xF3, 0xA4 });                             // rep movsb с наложением
+            e.Byte(0xBF); e.Dword(0x60FFE);
+            e.Byte(0xB8); e.Dword(0xBEEF);
+            e.Byte(0xB9); e.Dword(5);
+            e.Bytes({ 0x66, 0xF3, 0xAB });                       // rep stosw
+            EmitMark32(e);
+            EmitGdt(e);
+            e.Label("tss"); e.Label("tss2");
+            e.Finish();
+            LoadReal(*ms, e);
+
+            for (uint32_t i = 0; i < 0x3000; i++)
+            {
+                ms->ram[0x30000 + i] = (uint8_t)(i * 7 + 1);
+            }
+
+            ms->ram[0x50000] = 0x5A;
+            RunSteps(*ms);
+
+            uint32_t esi, edi;
+            std::memcpy(&esi, ms->ram + 0x4E0, 4);
+            std::memcpy(&edi, ms->ram + 0x4E4, 4);
+
+            bool same = true;
+
+            for (uint32_t i = 0; i < 32; i++)
+            {
+                same = same && ms->ram[0x50000 + i] == 0x5A;
+            }
+
+            Check(std::memcmp(ms->ram + 0x41002, ms->ram + 0x30004, 0x2FC0) == 0 && esi == 0x32FC4 && edi == 0x43FC2 &&
+                ms->ram[0x43FC2] == 0, "pm: rep movsd across pages");
+            Check(same && ms->ram[0x50020] == 0, "pm: rep movsb overlap replicates byte");
+            Check(ms->ram[0x60FFE] == 0xEF && ms->ram[0x60FFF] == 0xBE && ms->ram[0x61007] == 0xBE && ms->ram[0x61008] == 0 &&
+                ms->cpu.r[PcCpu::ECX] == 0, "pm: rep stosw");
+        }
+
+        {
+            // Линейный кадр: разные границы страниц у источника и приёмника.
+            auto ms = NewMachine();
+            const uint32_t fb = ms->lfb;
+            X86Emitter e(0x7C00);
+            EmitEnterPm(e);
+            e.Byte(0xFC);
+            e.Byte(0xBE); e.Dword(0x30004);
+            e.Byte(0xBF); e.Dword(fb + 0xFF8);
+            e.Byte(0xB9); e.Dword(0x810);
+            e.Bytes({ 0xF3, 0xA5 });                             // rep movsd
+            e.Bytes({ 0x89, 0x3D }); e.Dword(0x4E4);             // сохранить EDI
+            e.Byte(0xBF); e.Dword(fb + 0x4FFE);
+            e.Byte(0xB8); e.Dword(0xBEEF);
+            e.Byte(0xB9); e.Dword(17);
+            e.Bytes({ 0x66, 0xF3, 0xAB });                       // rep stosw
+            e.Byte(0xBF); e.Dword(fb + 0x6001);
+            e.Byte(0xB9); e.Dword(8195);
+            const uint32_t repIp = e.Here();
+            e.Bytes({ 0xF3, 0xAA });                             // rep stosb
+            EmitMark32(e);
+            EmitGdt(e);
+            e.Label("tss"); e.Label("tss2");
+            e.Finish();
+            LoadReal(*ms, e);
+            auto* v = ms->vram.data();
+            std::memset(v, 0xCD, 0x9000);
+            for (uint32_t i = 0; i < 0x2040; i++) ms->ram[0x30004 + i] = (uint8_t)(i * 13 + 3);
+
+            for (int i = 0; i < 100 && ms->cpu.eip != repIp; i++) ms->cpu.Step();
+            ms->cpu.Step();
+            Check(ms->cpu.eip == repIp && ms->cpu.r[PcCpu::ECX] == 3 && ms->cpu.r[PcCpu::EDI] == fb + 0x8001 &&
+                v[0x8000] == 0xEF && v[0x8001] == 0xCD, "pm: interruptible rep stosb to VRAM");
+            RunSteps(*ms);
+            uint32_t edi;
+            std::memcpy(&edi, ms->ram + 0x4E4, sizeof(edi));
+            Check(std::memcmp(v + 0xFF8, ms->ram + 0x30004, 0x2040) == 0 && v[0xFF7] == 0xCD && v[0x3038] == 0xCD &&
+                ms->cpu.r[PcCpu::ESI] == 0x32044 && edi == fb + 0x3038, "pm: rep movsd RAM to VRAM across pages");
+            bool filled = v[0x4FFD] == 0xCD && v[0x5020] == 0xCD && v[0x6000] == 0xCD && v[0x8004] == 0xCD;
+            for (int i = 0; i < 34; i++) filled &= v[0x4FFE + i] == ((i & 1) ? 0xBE : 0xEF);
+            for (int i = 0; i < 8195; i++) filled &= v[0x6001 + i] == 0xEF;
+            Check(filled && ms->cpu.r[PcCpu::ECX] == 0 && ms->cpu.r[PcCpu::EDI] == fb + 0x8004,
+                "pm: rep stosw and resumed stosb to VRAM");
+
+            // GR0B включает сдвиг адреса. Обычная заливка подряд здесь недопустима.
+            ms->cirrus.enabled = true;
+            ms->cirrus.Reset();
+            ms->cirrus.gr[0x0B] = 2;
+            X86Emitter shifted(0x7C00);
+            EmitEnterPm(shifted);
+            shifted.Byte(0xBF); shifted.Dword(fb + 0x100);
+            shifted.Byte(0xB8); shifted.Dword(0x5A);
+            shifted.Byte(0xB9); shifted.Dword(8);
+            shifted.Bytes({ 0xFC, 0xF3, 0xAA });
+            EmitMark32(shifted);
+            EmitGdt(shifted);
+            shifted.Label("tss"); shifted.Label("tss2");
+            shifted.Finish();
+            LoadReal(*ms, shifted);
+            std::memset(v, 0xCD, 0x1000);
+            RunSteps(*ms);
+            bool correct = v[0x100] == 0xCD;
+            for (int i = 0; i < 64; i++) correct &= v[0x800 + i] == (i % 8 ? 0xCD : 0x5A);
+            Check(correct, "pm: rep stosb honors Cirrus address shift");
         }
 
         {
@@ -2064,6 +2186,16 @@ namespace
                 page.find("&") != std::string::npos && page.find("bad()") == std::string::npos && page.find("one") != std::string::npos,
                 "gui: Browser shows HTML text and links without scripts and styles");
 
+            gui.BrowserShow("<head><title>One &amp; Two</title><base href = 'https://example.test/dir/'></head>"
+                "<p>Привет, <b>мир</b>! <a data-href='fake' title='a > b' href = 'manual.html'>guide</a></p>"
+                "<p>2 < 3 <img alt='No image &amp; text'></p>", "https://example.test/home?q=a/b");
+            gui.PressKey(0);
+            const std::string unicodePage = gui.BrowserText();
+            Check(gui.BrowserTitle() == "One & Two" && unicodePage.find("Привет, мир!") != std::string::npos &&
+                unicodePage.find("2 < 3") != std::string::npos && unicodePage.find("No image & text") != std::string::npos &&
+                gui.BrowserLinkUrl(0) == "https://example.test/dir/manual.html",
+                "gui: browser preserves Unicode and inline punctuation, reads quoted attributes and resolves base URL");
+
             // браузер: ссылки с &amp;, <meta refresh>, история и кнопки мышью, колесо, ползунок (сеть подменена)
             {
                 PcHttpSetHook([](const std::string& url, PcHttpResult& r)
@@ -2330,6 +2462,30 @@ namespace
     // снимок состояния: программа считает в памяти и регистре; после восстановления — то же место и значения
     void TestSnapshot()
     {
+        {
+            std::vector<uint8_t> original(4 * 4096 + 3, 0);
+            original[4095] = 0xA5;
+            original[2 * 4096 + 1] = 0x33;
+            original.back() = 0x7F;
+            PcState mem;
+            mem.Memory(original.data(), original.size());
+            std::vector<uint8_t> restored(original.size(), 0xFF);
+            mem.saving = false;
+            mem.Memory(restored.data(), restored.size());
+            Check(mem.ok && restored == original && mem.Left() == 0,
+                "snapshot: sparse RAM restores zero gaps and a partial last page");
+            mem.pos = 0;
+            mem.data[0] = 6;
+            mem.Memory(restored.data(), restored.size());
+            Check(!mem.ok && restored == original, "snapshot: reject wrong page count before writing RAM");
+            mem.pos = 0;
+            mem.ok = true;
+            mem.data[0] = 5;
+            mem.data.pop_back();
+            mem.Memory(restored.data(), restored.size());
+            Check(!mem.ok, "snapshot: reject truncated RAM terminator");
+        }
+
         std::string dir = (std::filesystem::temp_directory_path() / "dimobox_snapshot_test").string();
         std::error_code ec;
 
@@ -2355,7 +2511,10 @@ namespace
         uint32_t eip = m->cpu.eip;
 
         std::string error;
+        m->IoWrite(0x3FB, 0x80, 1);
+        m->IoWrite(0x3F8, 12, 1);
         bool saved = m->SaveState(dir, error);
+        m->IoWrite(0x3F8, 2, 1);
 
         m->cpu.Run(5000);
 
@@ -2363,6 +2522,15 @@ namespace
         std::memcpy(&later, m->ram + 0x5000, 4);
 
         bool loaded = m->LoadState(dir, error);
+        Check(loaded && m->IoRead(0x3F8, 1) == 12, "COM1: baud divisor survives snapshot restore");
+        m->IoWrite(0x3FB, 3, 1);
+        m->IoWrite(0x3F8, 'O', 1);
+        m->IoWrite(0x3F8, 'K', 1);
+        m->IoWrite(0x3FC, 0x10, 1);
+        m->IoWrite(0x3F8, 'X', 1);
+        Check(m->SerialLog() == "OK" && m->IoRead(0x3FD, 1) == 0x61 &&
+            m->IoRead(0x3F8, 1) == 'X' && m->IoRead(0x3FD, 1) == 0x60,
+            "COM1: guest output and UART loopback");
 
         uint32_t restored = 0;
         std::memcpy(&restored, m->ram + 0x5000, 4);
@@ -2580,7 +2748,23 @@ namespace
         m->MoveMouse(11 * 8 + 4 - 320, 200 - (1 * 16 + 8), 0, 0);
         run();
 
-        bool shown = attr(1, 11) == (uint8_t)(before ^ 0x77);
+        // указатель — пиксельная стрелка XP «Windows Black» поверх кадра: остриё (контур) белое, внутри чёрное; текст не тронут
+        bool shown = false;
+        {
+            std::vector<uint32_t> frame(1024 * 768);
+            int w = 0, h = 0, px = 0, py = 0;
+
+            RenderPcScreen(*m, frame.data(), w, h, true);
+
+            int sx = 0, sy = 0;
+            bool on = m->bios.SetupPointer(px, py);
+
+            sx = px * w / 640;
+            sy = py * h / 400;
+
+            shown = on && px == 11 * 8 + 4 && py == 1 * 16 + 8 && attr(1, 11) == before && w == 640 &&
+                (frame[(size_t)sy * w + sx] & 0xFFFFFF) == 0xFFFFFF && (frame[(size_t)(sy + 5) * w + sx + 2] & 0xFFFFFF) == 0;
+        }
 
         m->MoveMouse(0, 0, 0, 1);
         run();
@@ -2604,7 +2788,7 @@ namespace
         namespace fs = std::filesystem;
 
         fs::path host = fs::temp_directory_path() / "dimobox_test_shared";
-        std::string image = TempFile("dimobox_test_shared.img");
+        std::string image = TempFile("dimobox_test_shared.vfat");
         std::error_code ec;
 
         fs::remove_all(host, ec);
@@ -2618,17 +2802,21 @@ namespace
         std::ofstream(host / fs::path(std::u8string(reinterpret_cast<const char8_t*>(russian.data()), russian.size())),
             std::ios::binary) << "ru";
 
+        std::ofstream(host / "Sub Folder" / "big.bin", std::ios::binary) << std::string(70000, 'x');
+
+        std::vector<uint8_t> guestBig(300001);
+        for (size_t i = 0; i < guestBig.size(); i++) guestBig[i] = (uint8_t)(i * 7 + i / 251);
+
         std::string message;
-        bool built = BuildSharedDisk(host.string(), image, message);
+        PcDisk disk;
+        bool built = disk.OpenVirtual(OpenSharedFolder(host.string(), image, message), host.string());
 
         // гость: читает длинные имена, меняет файл и создаёт новый
         bool seen = false;
+        bool synced = false;
+        bool reuse = false;
 
         {
-            PcDisk disk;
-
-            disk.Open(image, false);
-
             auto volumes = OpenDiskVolumes(disk);
 
             if (!volumes.empty())
@@ -2649,14 +2837,47 @@ namespace
 
                 seen = longName && russianName && volumes[0]->ReadFile("\\Sub Folder\\a.bin", data) && data.size() == 3;
 
+                std::vector<uint8_t> big;
+                seen = seen && volumes[0]->ReadFile("\\Sub Folder\\big.bin", big) && big == std::vector<uint8_t>(70000, 'x');
+
                 volumes[0]->WriteFile("\\Long File Name.txt", { 'c', 'h', 'a', 'n', 'g', 'e', 'd' });
                 volumes[0]->WriteFile("\\Sub Folder\\New From Guest.txt", { 'n', 'e', 'w' });
+                volumes[0]->WriteFile("\\Guest Big.bin", guestBig);
             }
 
             disk.Flush();
         }
 
-        bool synced = SyncSharedDisk(image, host.string(), message);
+        // обычная проверка переносит файл со второго раза (гость мог ещё писать), выключение — сразу
+        SyncSharedDisk(disk, message, false);
+        synced = SyncSharedDisk(disk, message, false) && message.find(" 3 files") != std::string::npos;
+
+        // после переноса файл гостя читается уже из папки — содержимое то же
+        {
+            auto volumes = OpenDiskVolumes(disk);
+            std::vector<uint8_t> data;
+            synced = synced && !volumes.empty() && volumes[0]->ReadFile("\\Sub Folder\\New From Guest.txt", data) &&
+                data == std::vector<uint8_t>{ 'n', 'e', 'w' } && volumes[0]->ReadFile("\\Guest Big.bin", data) && data == guestBig;
+
+            std::ifstream in(host / "Guest Big.bin", std::ios::binary);
+            std::vector<uint8_t> onHost((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            synced = synced && onHost == guestBig;
+        }
+
+        disk.Close();
+
+        // папка не менялась — тот же диск (описание сохранено при закрытии)
+        reuse = disk.OpenVirtual(OpenSharedFolder(host.string(), image, message), host.string()) &&
+            message.find("same disk") != std::string::npos;
+
+        {
+            auto volumes = OpenDiskVolumes(disk);
+            std::vector<uint8_t> data;
+            reuse = reuse && !volumes.empty() && volumes[0]->ReadFile("\\Long File Name.txt", data) &&
+                data == std::vector<uint8_t>{ 'c', 'h', 'a', 'n', 'g', 'e', 'd' };
+        }
+
+        disk.Close();
 
         std::ifstream changed(host / "Long File Name.txt", std::ios::binary);
         std::string changedText((std::istreambuf_iterator<char>(changed)), std::istreambuf_iterator<char>());
@@ -2668,9 +2889,15 @@ namespace
         created.close();
         fs::remove_all(host, ec);
         fs::remove(image, ec);
+        fs::remove(image + ".map", ec);
 
-        Check(built && seen && synced && changedText == "changed" && createdText == "new",
-            "shared folder: host files on a FAT32 disk with long names, guest changes copied back");
+        if (!(built && seen && synced && reuse))
+        {
+            fprintf(stderr, "shared: built=%d seen=%d synced=%d reuse=%d (%s)\n", built, seen, synced, reuse, message.c_str());
+        }
+
+        Check(built && seen && synced && reuse && changedText == "changed" && createdText == "new",
+            "shared folder: virtual FAT32 over a host folder, long names, guest changes copied back, same disk reused");
     }
 
 
@@ -2694,6 +2921,75 @@ namespace
             "vesa: 16:9 mode 1280x720x32 (161h) can be set");
     }
 
+
+    void TestLargeFramebuffer()
+    {
+        if (sizeof(void*) < 8) return;
+        constexpr uint32_t base = 0xC0000000u, bytes = 512u << 20;
+        constexpr uint32_t width = 3392, height = 2400, pitch = width * 4;
+        PcConfig cfg;
+        cfg.ramMb = 16;
+        cfg.vramMb = 512;
+        cfg.postDelayMs = 0;
+        auto m = std::make_unique<PcMachine>(cfg);
+        m->PowerOn();
+
+        // Запись через порты PCI вызывает SyncPci, в отличие от прямой записи конфигурации.
+        m->IoWrite(0xCF8, 0x80001010u, 4);
+        const uint32_t bar = m->IoRead(0xCFC, 4);
+        m->IoWrite(0xCFC, 0xFFFFFFFFu, 4);
+        const uint32_t mask = m->IoRead(0xCFC, 4);
+        Check(m->lfb == base && m->DirectVram(base) == m->vram.data() &&
+            !m->DirectVram(0xFEE00000u) && !m->DirectVram(0xFFFFF000u),
+            "video: PCI BAR probe keeps VRAM away from APIC and BIOS");
+        m->IoWrite(0xCFC, bar, 4);
+        Check(m->vram.size() == bytes && m->pci.vramBytes == bytes && m->lfb == base &&
+            bar == (base | 8u) && mask == 0xE0000008u && m->pci.Bar(0x10, 0) == bar,
+            "video: 512 MiB BAR0 at C0000000, PCI size probe and restore");
+        m->IoWrite(0xCFC, 0xA0000000u, 4);
+        Check(m->lfb == 0xA0000000u && m->DirectVram(m->lfb) == m->vram.data() && !m->DirectVram(base),
+            "video: valid 512 MiB BAR relocation still moves VRAM");
+        m->IoWrite(0xCFC, bar, 4);
+
+        X86Emitter e(0x7C00);
+        e.Bytes({ 0xB8, 0x00, 0x4F, 0xBF, 0x00, 0x06, 0xCD, 0x10, 0xA3, 0xF2, 0x04 });
+        e.Bytes({ 0xB8, 0x01, 0x4F, 0xB9, 0x78, 0x01, 0xBF, 0x00, 0x08, 0xCD, 0x10, 0xA3, 0xF4, 0x04 });
+        e.Bytes({ 0xB8, 0x02, 0x4F, 0xBB, 0x78, 0xC1, 0xCD, 0x10, 0xA3, 0xF6, 0x04 }); // LFB, без очистки
+        EmitEnterPm(e);
+        e.Bytes({ 0xC7, 0x05 }); e.Dword(base); e.Dword(0x00123456);
+        e.Bytes({ 0xC7, 0x05 }); e.Dword(base + pitch * height - 4); e.Dword(0x00ABCDEF);
+        e.Bytes({ 0xC7, 0x05 }); e.Dword(base + bytes - 4); e.Dword(0xA5B6C7D8);
+        EmitMark32(e);
+        EmitGdt(e);
+        e.Label("tss"); e.Label("tss2");
+        e.Finish();
+        LoadReal(*m, e);
+        m->SetA20(true);
+        const bool ran = RunUntilMark(*m, 3000);
+        auto word = [&](uint32_t a) { return m->ram[a] | (uint32_t(m->ram[a + 1]) << 8); };
+        const uint32_t list = word(0x610) * 16 + word(0x60E);
+        bool listed = false;
+        for (uint32_t i = 0; i < 128 && list + i * 2 + 1 < m->ramSize; ++i)
+        {
+            const uint32_t mode = word(list + i * 2);
+            if (mode == 0xFFFF) break;
+            if (mode == 0x178) listed = true;
+        }
+        Check(ran && word(0x4F2) == 0x4F && std::memcmp(m->ram + 0x600, "VESA", 4) == 0 &&
+            word(0x612) == bytes / 65536 && listed, "vesa: 512 MiB and mode 178h advertised by INT 10h");
+        Check(word(0x4F4) == 0x4F && word(0x810) == pitch && word(0x812) == width && word(0x814) == height &&
+            m->ram[0x819] == 32 && (word(0x828) | (word(0x82A) << 16)) == base,
+            "vesa: mode 178h reports 3392x2400x32 and matching BAR0");
+        std::vector<uint32_t> pixels((size_t)PcMaxFrameWidth * PcMaxFrameHeight);
+        int w = 0, h = 0;
+        RenderPcScreen(*m, pixels.data(), w, h, false);
+        Check(word(0x4F6) == 0x4F && w == (int)width && h == (int)height &&
+            pixels[0] == 0xFF123456 && pixels[width * height - 1] == 0xFFABCDEF,
+            "vesa: 3392x2400x32 first and last displayed pixels");
+        Check(m->vram.size() == bytes && std::memcmp(m->vram.data() + bytes - 4, "\xD8\xC7\xB6\xA5", 4) == 0 &&
+            m->DirectVram(base + bytes - 4096) == m->vram.data() + bytes - 4096 && !m->DirectVram(base + bytes),
+            "video: 512 MiB aperture ends before E0000000");
+    }
 
     // вторая сетевая карта: слот 9, свой MAC, свои порты; первая не задета
     void TestSecondNic()
@@ -3078,6 +3374,273 @@ namespace
     }
 
 
+    // USB 2.0 EHCI: PCI 8086:24CD класс 0C0320, порт с проверочным устройством, сброс порта,
+    // асинхронная очередь: GET_DESCRIPTOR через SETUP/IN/OUT, SET_ADDRESS, bulk IN по новому адресу
+    void TestUsb()
+    {
+        PcConfig cfg;
+
+        cfg.ramMb = 16;
+        cfg.postDelayMs = 0;
+        cfg.usb = true;
+
+        auto m = std::make_unique<PcMachine>(cfg);
+
+        m->PowerOn();
+
+        uint32_t id = m->pci.ReadConfig(0, PcEhci::Devfn, 0x00, 4);
+        uint32_t cls = m->pci.ReadConfig(0, PcEhci::Devfn, 0x08, 4) >> 8;
+        uint32_t base = m->pci.Bar(PcEhci::Devfn, 0) & ~0xFFFu;
+
+        auto rd = [&](uint32_t o) { uint32_t v = 0; m->MmioRead32(base + o, v); return v; };
+        auto wr = [&](uint32_t o, uint32_t v) { m->MmioWrite32(base + o, v); };
+        auto put = [&](uint32_t a, uint32_t v) { m->MemWrite(a, &v, 4); };
+        auto get = [&](uint32_t a) { uint32_t v = 0; m->MemRead(a, &v, 4); return v; };
+        auto run = [&]() { for (int i = 0; i < 20; i++) m->usb.Update(); };
+
+        bool caps = (rd(0x00) & 0xFF) == 0x20 && (rd(0x04) & 0xF) == 4;
+
+        wr(0x60, 1);
+        int dev = m->usb.Attach(CreateUsbTestDevice());
+        run();
+
+        bool connected = (rd(0x64) & 3) == 3;
+
+        wr(0x64, 0x1000 | 0x100 | 2);
+        wr(0x64, 0x1000);
+        bool enabled = (rd(0x64) & 5) == 5;
+
+        // QH 10000h (по кругу на себя), qTD 10100h/10120h/10140h, SETUP 11000h, данные 12000h
+        const uint32_t qh = 0x10000;
+        uint8_t getDesc[8] = { 0x80, 6, 0, 1, 0, 0, 18, 0 };
+
+        m->MemWrite(0x11000, getDesc, 8);
+        put(qh + 0x00, qh | 2);
+        put(qh + 0x04, 0 | (2u << 12) | (1u << 14) | (1u << 15) | (64u << 16));
+        put(qh + 0x08, 0x40000000);
+        put(qh + 0x0C, 0);
+        put(qh + 0x10, 0x10100);
+        put(qh + 0x14, 1);
+        put(qh + 0x18, 0);
+
+        auto qtd = [&](uint32_t a, uint32_t next, uint32_t token, uint32_t buffer)
+        {
+            put(a + 0, next);
+            put(a + 4, 1);
+            put(a + 8, token);
+            put(a + 12, buffer);
+
+            for (int i = 1; i < 5; i++)
+            {
+                put(a + 12 + i * 4, 0);
+            }
+        };
+
+        qtd(0x10100, 0x10120, 0x80 | (2u << 8) | (3u << 10) | (8u << 16), 0x11000);
+        qtd(0x10120, 0x10140, 0x80 | (1u << 8) | (3u << 10) | (18u << 16) | (1u << 31), 0x12000);
+        qtd(0x10140, 1, 0x80 | (0u << 8) | (3u << 10) | (1u << 15) | (1u << 31), 0);
+
+        wr(0x38, qh);
+        wr(0x28, 0x3F);
+        wr(0x20, 0x00080000 | 0x20 | 1);
+        run();
+
+        uint8_t desc[18] = {};
+
+        m->MemRead(0x12000, desc, 18);
+
+        bool descriptor = !(get(0x10140 + 8) & 0x80) && !(get(0x10140 + 8) & 0x40) && desc[0] == 18 && desc[1] == 1 &&
+            desc[8] == 0xB0 && desc[9] == 0xD1 && ((get(0x10120 + 8) >> 16) & 0x7FFF) == 0;
+        bool interrupt = (rd(0x24) & 1) != 0;
+
+        wr(0x24, 0x3F);
+
+        // SET_ADDRESS 5: SETUP + состояние IN
+        uint8_t setAddr[8] = { 0, 5, 5, 0, 0, 0, 0, 0 };
+
+        m->MemWrite(0x11000, setAddr, 8);
+        qtd(0x10160, 0x10180, 0x80 | (2u << 8) | (3u << 10) | (8u << 16), 0x11000);
+        qtd(0x10180, 1, 0x80 | (1u << 8) | (3u << 10) | (1u << 15) | (1u << 31), 0);
+        put(qh + 0x10, 0x10160);
+        run();
+
+        bool addressed = !(get(0x10180 + 8) & 0xC0);
+
+        // вторая очередь: адрес 5, конечная точка 1, bulk IN 64 байта в 13000h
+        const uint32_t qh2 = 0x10200;
+
+        put(qh + 0x00, qh2 | 2);
+        put(qh2 + 0x00, qh | 2);
+        put(qh2 + 0x04, 5 | (1u << 8) | (2u << 12) | (512u << 16));
+        put(qh2 + 0x08, 0x40000000);
+        put(qh2 + 0x0C, 0);
+        put(qh2 + 0x10, 0x10300);
+        put(qh2 + 0x14, 1);
+        put(qh2 + 0x18, 0);
+        qtd(0x10300, 1, 0x80 | (1u << 8) | (3u << 10) | (1u << 15) | (64u << 16), 0x13000);
+        run();
+
+        char text[8] = {};
+
+        m->MemRead(0x13000, text, 7);
+
+        bool bulk = !(get(0x10300 + 8) & 0xC0) && ((get(0x10300 + 8) >> 16) & 0x7FFF) == 64 - 7 && std::string(text) == "DIMOBOX";
+
+        m->usb.Detach(dev);
+        run();
+
+        bool detached = (rd(0x64) & 3) == 2;
+
+        Check(id == 0x24CD8086 && cls == 0x0C0320 && base == PcEhci::DefaultBase && caps && dev > 0 && connected && enabled &&
+            descriptor && interrupt && addressed && bulk && detached,
+            "usb: EHCI PCI, port reset, GET_DESCRIPTOR via async QH/qTD, SET_ADDRESS, bulk IN, detach");
+    }
+
+
+    // Сенсорный экран и акселерометр (USB HID): дескрипторы, размеры отчётов по описанию HID (сверка с тем,
+    // что устройство шлёт), мышь до включения мультитача, касания после Device Mode = 2, данные датчика,
+    // подключение и отключение на ходу
+    void TestUsbTouch()
+    {
+        auto s = std::make_shared<UsbInputState>();
+        auto dev = CreateUsbTouchDevice(s);
+        uint64_t next = 1;
+
+        auto control = [&](std::initializer_list<uint8_t> setup, std::vector<uint8_t> out = {}) -> std::vector<uint8_t>
+        {
+            std::vector<uint8_t> st(setup);
+            size_t length = (size_t)(st[6] | st[7] << 8);
+
+            dev->Submit(next++, 0, 0, st.data(), (st[0] & 0x80) ? std::vector<uint8_t>(length) : out);
+
+            UsbDevice::Done d;
+
+            return dev->Poll(d) && d.result == UsbResult::Ok ? d.data : std::vector<uint8_t>{ 0xEE };
+        };
+
+        // размеры отчётов (биты) по описанию HID: [main][id]
+        auto sizes = [](const std::vector<uint8_t>& d, std::map<int, int>& in, std::map<int, int>& feature, int& depth)
+        {
+            int size = 0, count = 0, id = 0;
+
+            depth = 0;
+
+            for (size_t i = 0; i < d.size();)
+            {
+                uint8_t b = d[i];
+                int n = (b & 3) == 3 ? 4 : (b & 3);
+                uint32_t v = 0;
+
+                for (int k = 0; k < n && i + 1 + k < d.size(); k++)
+                {
+                    v |= (uint32_t)d[i + 1 + k] << (8 * k);
+                }
+
+                switch (b & 0xFC)
+                {
+                case 0x74: size = (int)v; break;
+                case 0x94: count = (int)v; break;
+                case 0x84: id = (int)v; break;
+                case 0x80: in[id] += size * count; break;
+                case 0xB0: feature[id] += size * count; break;
+                case 0xA0: depth++; break;
+                case 0xC0: depth--; break;
+                }
+
+                i += 1 + n;
+            }
+        };
+
+        auto devDesc = control({ 0x80, 6, 0, 1, 0, 0, 18, 0 });
+        auto cfgDesc = control({ 0x80, 6, 0, 2, 0, 0, 255, 0 });
+        auto touchDesc = control({ 0x81, 6, 0, 0x22, 0, 0, 0xFF, 1 });
+        auto sensorDesc = control({ 0x81, 6, 0, 0x22, 1, 0, 0xFF, 1 });
+
+        std::map<int, int> tin, tfeat, sin, sfeat;
+        int tdepth = 1, sdepth = 1;
+
+        sizes(touchDesc, tin, tfeat, tdepth);
+        sizes(sensorDesc, sin, sfeat, sdepth);
+
+        bool descriptors = devDesc.size() == 18 && devDesc[8] == 0xB0 && devDesc[10] == 0x10 && cfgDesc.size() == 59 &&
+            cfgDesc[2] == 59 && cfgDesc[4] == 2 && (size_t)(cfgDesc[25] | cfgDesc[26] << 8) == touchDesc.size() &&
+            (size_t)(cfgDesc[50] | cfgDesc[51] << 8) == sensorDesc.size() && tdepth == 0 && sdepth == 0 &&
+            tin[1] == 6 * 8 && tin[2] == 31 * 8 && tfeat[3] == 8 && tfeat[4] == 16 && sin[1] == 8 * 8 && sfeat[1] == 10 * 8;
+
+        control({ 0, 9, 1, 0, 0, 0, 0, 0 });
+        dev->SetConfiguration(1);
+
+        UsbDevice::Done d;
+
+        // мультитач не включён: касание — абсолютная мышь с левой кнопкой
+        dev->Submit(next++, 0x81, 3, nullptr, std::vector<uint8_t>(64));
+        bool idle = !dev->Poll(d) && s->State() == 2;
+
+        s->Touch(0, 1000, 2000, true);
+        bool mouse = dev->Poll(d) && d.data.size() == 7 && d.data[0] == 1 && d.data[1] == 1 &&
+            (d.data[2] | d.data[3] << 8) == 1000 && (d.data[4] | d.data[5] << 8) == 2000;
+
+        s->Touch(0, 1000, 2000, false);
+        dev->Submit(next++, 0x81, 3, nullptr, std::vector<uint8_t>(64));
+        bool release = dev->Poll(d) && d.data.size() == 7 && d.data[1] == 0;
+
+        // Device Mode = 2 (как пишут Windows 7 и Linux): два пальца — один отчёт касаний
+        control({ 0x21, 9, 4, 3, 0, 0, 3, 0 }, { 4, 2, 0 });
+
+        auto mode = control({ 0xA1, 1, 4, 3, 0, 0, 3, 0 });
+        auto maxc = control({ 0xA1, 1, 3, 3, 0, 0, 2, 0 });
+
+        s->Touch(7, 100, 200, true);
+        s->Touch(8, 30000, 31000, true);
+        dev->Submit(next++, 0x81, 3, nullptr, std::vector<uint8_t>(64));
+
+        bool touch = s->State() == 1 && mode.size() == 3 && mode[1] == 2 && maxc.size() == 2 && maxc[1] == 5 &&
+            dev->Poll(d) && d.data.size() == 32 && d.data[0] == 2 && d.data[31] == 2 && d.data[1] == 3 && d.data[2] == 0 &&
+            (d.data[3] | d.data[4] << 8) == 100 && d.data[7] == 3 && d.data[8] == 1 && (d.data[9] | d.data[10] << 8) == 30000;
+
+        // датчик: свойства (интервал 16 мс), затем ускорение
+        auto feat = control({ 0xA1, 1, 1, 3, 1, 0, 11, 0 });
+
+        control({ 0x21, 9, 1, 3, 1, 0, 11, 0 }, { 1, 0, 1, 1, 1, 16, 0, 0, 0, 0, 0 });
+        s->Accel(0.0f, -0.5f, -0.87f);
+        dev->Submit(next++, 0x82, 3, nullptr, std::vector<uint8_t>(64));
+
+        bool sensor = false;
+
+        for (int i = 0; i < 50 && !sensor; i++)
+        {
+            sensor = dev->Poll(d) && d.data.size() == 9 && d.data[0] == 1 && d.data[1] == 1 &&
+                (int16_t)(d.data[5] | d.data[6] << 8) == -50 && (int16_t)(d.data[7] | d.data[8] << 8) == -87;
+
+            if (!sensor)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+        }
+
+        bool features = feat.size() == 11 && feat[2] == 1 && feat[3] == 1 && feat[5] == 100;
+
+        // на ходу: подключить и отключить у машины
+        PcConfig cfg;
+
+        cfg.ramMb = 16;
+        cfg.postDelayMs = 0;
+        cfg.usb = false;
+        cfg.touch = true;
+
+        auto m = std::make_unique<PcMachine>(cfg);
+
+        m->PowerOn();
+
+        bool attached = m->usb.enabled && m->usbInput && m->usb.List().size() == 1;
+        bool off = m->SetTouch(false) && !m->usbInput && m->usb.List().empty();
+        bool on = m->SetTouch(true) && m->usbInput && m->usb.List().size() == 1;
+
+        Check(descriptors && idle && mouse && release && touch && features && sensor && attached && off && on,
+            "usb: touch screen + accelerometer HID (descriptors, mouse fallback, multitouch, sensor, hot plug)");
+    }
+
+
     // Windows 9x: перед загрузкой с диска BIOS дописывает Logo=0 в MSDOS.SYS (с логотипом экран после него чёрный)
     void TestWin9xLogoFix()
     {
@@ -3177,6 +3740,114 @@ namespace
 
         std::remove(hddPath.c_str());
         std::remove(fddPath.c_str());
+    }
+
+
+    // USB-флешка телефона (свой драйвер Bulk-Only + SCSI) на флешке в памяти: чтение, запись, UNIT ATTENTION
+    // после подключения, блок 4 КБ (чтение-изменение-запись), только чтение; загрузка BIOS с флешки после
+    // пустого жёсткого диска: флешка — 80h, диск C: — 81h (установка Windows с флешки)
+    void TestUsbDisk()
+    {
+        auto media = std::make_shared<std::vector<uint8_t>>(8 * 1024 * 1024);
+
+        for (size_t i = 0; i < media->size(); i++)
+        {
+            (*media)[i] = (uint8_t)(i * 7 + i / 512);
+        }
+
+        std::string error, product;
+        auto disk = OpenUsbBotDisk(CreateUsbBotTestTransport(media, 512), true, error, &product);
+
+        bool opened = disk && disk->Size() == media->size() && product == "DIMOBOX Test Flash Disk";
+
+        std::vector<uint8_t> buf(70000 / 512 * 512 + 512 * 64);
+        bool read = disk && disk->Read(5 * 512, buf.data(), 512) && std::memcmp(buf.data(), media->data() + 5 * 512, 512) == 0;
+
+        // больше 64 КБ за раз — несколько команд READ(10)
+        bool big = disk && disk->Read(100 * 512, buf.data(), (uint32_t)buf.size()) &&
+            std::memcmp(buf.data(), media->data() + 100 * 512, buf.size()) == 0;
+
+        std::vector<uint8_t> w(1024, 0xA5);
+        bool wrote = disk && disk->Write(7 * 512, w.data(), 1024) && (*media)[7 * 512] == 0xA5 && (*media)[9 * 512 - 1] == 0xA5 &&
+            (*media)[9 * 512] == (uint8_t)(9 * 512 * 7 + 9);
+
+        // за концом флешки — ошибка, а не чтение мусора
+        bool beyond = disk && !disk->Read(media->size(), buf.data(), 512);
+
+        Check(opened && read && big && wrote && beyond, "usb disk: BOT/SCSI INQUIRY, UNIT ATTENTION, READ CAPACITY, READ(10) >64K, WRITE(10), range error (" + error + ")");
+
+        // флешка с блоком 4 КБ: кусок блока читается и пишется через чтение-изменение-запись
+        auto media4 = std::make_shared<std::vector<uint8_t>>(*media);
+        auto disk4 = OpenUsbBotDisk(CreateUsbBotTestTransport(media4, 4096), true, error);
+        std::vector<uint8_t> part(512, 0x3C);
+        bool r4 = disk4 && disk4->Read(1536, buf.data(), 1024) && std::memcmp(buf.data(), media4->data() + 1536, 1024) == 0;
+        bool w4 = disk4 && disk4->Write(4096 + 512, part.data(), 512) && (*media4)[4096 + 512] == 0x3C && (*media4)[4096 + 1023] == 0x3C &&
+            (*media4)[4096 + 511] == (*media)[4096 + 511] && (*media4)[4096 + 1024] == (*media)[4096 + 1024];
+
+        // только чтение: драйвер запись отвергает, флешка не меняется
+        auto ro = OpenUsbBotDisk(CreateUsbBotTestTransport(media, 512), false, error);
+        uint8_t before = (*media)[20 * 512];
+        bool readOnly = ro && !ro->Write(20 * 512, w.data(), 512) && (*media)[20 * 512] == before;
+
+        Check(r4 && w4 && readOnly, "usb disk: 4K blocks (partial read, read-modify-write), read-only drive refuses writes");
+
+        // загрузка: на пустом диске C: MBR вызывает INT 18h — BIOS переходит к флешке
+        std::string hddPath = TempFile("dimobox_test_usbboot_hdd.img");
+        std::vector<uint8_t> hdd(2048 * 512, 0);
+
+        hdd[0] = 0xCD; hdd[1] = 0x18;
+        hdd[510] = 0x55; hdd[511] = 0xAA;
+        WriteFile(hddPath, hdd);
+
+        auto stick = std::make_shared<std::vector<uint8_t>>(4 * 1024 * 1024, 0);
+        const uint8_t code[] =
+        {
+            0x88, 0x16, 0xF0, 0x04,                 // mov [4F0h], dl
+            0x31, 0xC0, 0x8E, 0xC0,                 // xor ax,ax; mov es,ax
+            0xB8, 0x01, 0x02, 0xB9, 0x01, 0x00,     // mov ax,0201h; mov cx,1
+            0xBA, 0x81, 0x00, 0xBB, 0x00, 0x80,     // mov dx,0081h; mov bx,8000h
+            0xCD, 0x13,                             // int 13h — сектор 0 диска 81h
+            0xC6, 0x06, 0xF1, 0x04, 0x5A,           // mov byte [4F1h], 5Ah
+            0xFA, 0xF4                              // cli; hlt
+        };
+
+        std::memcpy(stick->data(), code, sizeof(code));
+        (*stick)[510] = 0x55; (*stick)[511] = 0xAA;
+
+        {
+            PcConfig cfg;
+
+            cfg.ramMb = 16;
+            cfg.hdd = hddPath;
+            cfg.bootOrder = "hdd,cd,floppy";
+            cfg.postDelayMs = 0;
+
+            auto m = std::make_unique<PcMachine>(cfg);
+
+            bool attached = m->AttachUsbDisk(OpenUsbBotDisk(CreateUsbBotTestTransport(stick, 512), false, error), "USB", false);
+
+            m->PowerOn();
+
+            auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+
+            while (m->ram[0x4F1] != 0x5A && std::chrono::steady_clock::now() < limit)
+            {
+                if (!m->RunSlice(20000))
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            }
+
+            // запись гостя на флешку «только чтение» — в памяти
+            uint8_t z[512] = { 0x77 };
+            bool overlay = m->usbDisk.Write(3, 1, z) && (*stick)[3 * 512] == 0;
+
+            Check(attached && m->ram[0x4F1] == 0x5A && m->ram[0x4F0] == 0x80 && m->ram[0x8000] == 0xCD && m->ram[0x8001] == 0x18 &&
+                m->ram[0x475] == 2 && overlay,
+                "usb disk: empty C: falls through to the USB flash drive; it boots as 80h, C: becomes 81h; read-only writes stay in memory");
+        }
+
+        std::remove(hddPath.c_str());
     }
 
 
@@ -3501,7 +4172,19 @@ int SavePcGuiShot(const std::string& path, const std::string& scene)
         m->bios.StartApplet(PcBios::Applet::Gui);
         m->bios.Gui().PressKey(0x5000);
 
-        if (scene == "apps")
+        if (scene.rfind("app:", 0) == 0)
+        {
+            std::ifstream input(std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(scene.data() + 4), scene.size() - 4)), std::ios::binary);
+            std::vector<uint8_t> source((std::istreambuf_iterator<char>(input)), {});
+            for (auto& drive : shell.DriveList())
+            {
+                if (drive.letter == 'C') drive.volume->WriteFile("\\DEMO.DAPP", source);
+            }
+            if (!m->bios.Gui().LaunchApplication('C', "\\DEMO.DAPP")) return 1;
+            m->bios.Gui().MinimizeFiles();
+            m->bios.Gui().PressKey(0);
+        }
+        else if (scene == "apps")
         {
             PcCoreGui& g = m->bios.Gui();
 
@@ -3564,6 +4247,8 @@ int SavePcGuiShot(const std::string& path, const std::string& scene)
 }
 
 
+
+
 int RunPcHeadless(const PcConfig& config, const std::string& dir)
 {
     std::filesystem::path out(std::u8string(reinterpret_cast<const char8_t*>(dir.data()), dir.size()));
@@ -3571,12 +4256,38 @@ int RunPcHeadless(const PcConfig& config, const std::string& dir)
 
     std::filesystem::create_directories(out, ec);
 
+#ifdef _WIN32
+    InstallCrashReport((out / L"crash.txt").wstring());
+#endif
+
     // журнал можно читать, пока машина работает
     pcTrace = _wfsopen((out / L"trace.txt").c_str(), L"w", _SH_DENYNO);
 
     auto m = std::make_unique<PcMachine>(config);
 
+    // общая папка (как в ThreadMain): диск D: и перенос записей гостя в папку раз в 3 с
+    m->AttachShared();
+    auto sharedCheck = std::chrono::steady_clock::now();
+    uint32_t sharedWrites = 0;
+
     m->PowerOn();
+
+    // SMP: потоки процессоров 1.. (как в ThreadMain)
+    m->StartAps();
+
+    // файл trace до первого среза: трасса с самой первой инструкции
+    if (std::filesystem::exists(out / L"trace", ec))
+    {
+        int steps = 400;
+
+        {
+            std::ifstream traceFile(out / L"trace");
+            traceFile >> steps;
+        }
+
+        std::filesystem::remove(out / L"trace", ec);
+        m->cpu.traceSteps = steps > 0 ? steps : 400;
+    }
 
     // DIMOBOX_AUDIO=1: звук гостя (динамик, SB16, HD Audio, AC'97) — в out\audio.wav (44100 Гц, 16 бит, моно)
     // в реальном времени, как его слышно в окне
@@ -3931,8 +4642,10 @@ int RunPcHeadless(const PcConfig& config, const std::string& dir)
                 }
             }
 
+            m->HoldAps();
             m->FlushDisks();
             m->PowerOn();
+            m->ReleaseAps();
         }
 
         slices++;
@@ -3941,10 +4654,32 @@ int RunPcHeadless(const PcConfig& config, const std::string& dir)
         csSamples[m->cpu.seg[PcCpu::CS].sel]++;
         allSamples[(uint16_t)(m->cpu.seg[PcCpu::CS].sel | (!m->cpu.V86() && m->cpu.seg[PcCpu::CS].big ? 0x8000 : 0))]++;
 
+        uint32_t bspSeen = m->apWake[0].load();
+
+        if (m->sharedReady && std::chrono::steady_clock::now() - sharedCheck > std::chrono::seconds(3) &&
+            (m->hdd[1].writes != sharedWrites || SharedSyncPending(m->hdd[1])))
+        {
+            std::string message;
+            sharedCheck = std::chrono::steady_clock::now();
+            sharedWrites = m->hdd[1].writes;
+            SyncSharedDisk(m->hdd[1], message, false);
+            fprintf(stderr, "%s\n", message.c_str());
+        }
+
         if (!m->RunSlice(200000))
         {
             idleSlices++;
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+            if (m->cpuCount > 1)
+            {
+                // несколько процессоров: IPI будит сразу (как в ThreadMain)
+                std::unique_lock<std::mutex> lock(m->bspMutex);
+                m->bspCv.wait_for(lock, std::chrono::milliseconds(1), [&] { return m->apWake[0].load() != bspSeen; });
+            }
+            else
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
         }
 
         if (std::chrono::steady_clock::now() < next)
@@ -4094,6 +4829,10 @@ int RunPcHeadless(const PcConfig& config, const std::string& dir)
                 (int)v.mode, v.misc, c.seg[PcCpu::CS].sel, c.eip, c.cr0, mips, jitShare, idleSlices, slices, m->hyperStatus.c_str(),
                 m->hv ? (unsigned long long)m->hv->exits : 0ull);
             std::fprintf(f, "voodoo tris %llu pixels %llu swaps %llu\n", (unsigned long long)m->voodoo.triangles, (unsigned long long)m->voodoo.pixelsOut.load(), (unsigned long long)m->voodoo.swaps);
+            if (m->dgpu.enabled) std::fprintf(f, "%s\n", m->dgpu.Status().c_str());
+            const auto serial = m->SerialLog();
+            if (!serial.empty()) std::fprintf(f, "COM1:\n%s\n", serial.c_str());
+            std::fprintf(f, "vbe %d mode %X %dx%dx%d pitch %u start %X lfb %X\n", (int)v.vbe.enabled, v.vbe.mode, v.vbe.width, v.vbe.height, v.vbe.bpp, v.vbe.pitch, v.vbe.start, m->lfb);
 
             // JIT: за всё время — запуски, переводы, сбросы страниц, страницы «только интерпретатор»
             {
@@ -4152,6 +4891,28 @@ int RunPcHeadless(const PcConfig& config, const std::string& dir)
                 }
 
                 std::fprintf(f, "  kbc: %s\n", m->kbc.DebugState().c_str());
+                {
+                    std::vector<std::pair<uint64_t, uint16_t>> pt;
+                    for (auto& [port, ns] : m->hv->portNs) pt.push_back({ ns, port });
+                    std::sort(pt.rbegin(), pt.rend());
+                    std::fprintf(f, "  port time:");
+                    for (size_t k = 0; k < pt.size() && k < 6; k++) std::fprintf(f, " %04X=%llums", pt[k].second, (unsigned long long)(pt[k].first / 1000000));
+                    std::fprintf(f, "\n");
+                    m->hv->portNs.clear();
+                }
+
+                std::fprintf(f, "  run %llu ms outside %llu ms fast mmio %llu, exit reasons:", (unsigned long long)(m->hv->runNs / 1000000),
+                    (unsigned long long)(m->hv->outsideNs / 1000000), (unsigned long long)m->hv->fastMmio);
+                m->hv->runNs = m->hv->outsideNs = 0;
+
+                for (int k = 0; k < 16; k++)
+                {
+                    if (m->hv->reasonCount[k]) std::fprintf(f, " %d=%llu/%llums", k, (unsigned long long)m->hv->reasonCount[k], (unsigned long long)(m->hv->outsideByReason[k] / 1000000));
+                    m->hv->reasonCount[k] = 0;
+                    m->hv->outsideByReason[k] = 0;
+                }
+
+                std::fprintf(f, "\n");
                 std::fprintf(f, "  soft: 1F=%u 2F=%u wnd %llu prio %llu, irr", m->hv->injected[0x1F], m->hv->injected[0x2F], (unsigned long long)m->hv->windowExits, (unsigned long long)m->hv->prioArmed);
 
                 for (int k = 0; k < 8; k++)
@@ -4199,6 +4960,45 @@ int RunPcHeadless(const PcConfig& config, const std::string& dir)
                     }
 
                     std::fprintf(f, "\n");
+                }
+
+                // SMP: остальные процессоры (VT-x)
+                if (m->cpuCount > 1)
+                {
+                    std::fprintf(f, "  ipi:");
+
+                    for (int x = 0; x < 8; x++)
+                    {
+                        std::fprintf(f, " %d=%u/%u", x, m->ipiModes[x].load(), m->ipiHit[x].load());
+                    }
+
+                    std::fprintf(f, " last %08X hvOn %d\n", m->ipiLast.load(), m->hvOn ? 1 : 0);
+                }
+
+                for (int i = 1; i < m->cpuCount; i++)
+                {
+                    PcHyper* a = m->apHv[i].get();
+
+                    if (!a) continue;
+
+                    std::fprintf(f, "  cpu%d: exits %llu halted %d sipi %d failed %d last %X cr8 %llX blocked if %llu tpr %llu wnd %llu inj:", i,
+                        (unsigned long long)a->exits, a->Halted() ? 1 : 0, m->cpus[i]->waitSipi ? 1 : 0, a->failed ? 1 : 0, a->lastExitReason,
+                        (unsigned long long)a->lastCr8, (unsigned long long)a->irqBlocked[0], (unsigned long long)a->irqBlocked[3],
+                        (unsigned long long)a->windowExits);
+
+                    for (int x = 0; x < 256; x++)
+                    {
+                        if (a->injected[x]) std::fprintf(f, " %02X=%u", x, a->injected[x]);
+                    }
+
+                    std::fprintf(f, "\n  trail%d:", i);
+
+                    for (int k = 0; k < 32; k++)
+                    {
+                        std::fprintf(f, " %X", a->trail[(a->trailAt + k) & 31]);
+                    }
+
+                    std::fprintf(f, "\n  lapic%d %s\n", i, m->lapics[i]->Debug().c_str());
                 }
 
                 std::memset(m->hv->ports, 0, sizeof(m->hv->ports));
@@ -4423,10 +5223,9 @@ int RunPcHeadless(const PcConfig& config, const std::string& dir)
 
                 s >> folder;
 
-                if (BuildSharedDisk(folder, m->config.sharedImage, error))
+                if (auto disk = OpenSharedFolder(folder, m->config.sharedImage, error))
                 {
-                    m->config.sharedFolder = folder;
-                    m->sharedAttachPending = true;
+                    m->QueueShared(folder, std::move(disk));
                 }
 
                 fprintf(stderr, "shared attach %s: %s\n", folder.c_str(), error.c_str());
@@ -4441,6 +5240,21 @@ int RunPcHeadless(const PcConfig& config, const std::string& dir)
                 m->desiredWidth = rw;
                 m->desiredHeight = rh;
             }
+            else if (kind == "f" || kind == "c")
+            {
+                // f <образ> / c <образ>: сменить дискету / CD на ходу (пусто — вынуть); как меню на телефоне
+                std::string path;
+                s >> path;
+
+                if (kind == "f")
+                {
+                    m->ChangeMedia(path, m->config.cdrom);
+                }
+                else
+                {
+                    m->ChangeMedia(m->config.floppy, path);
+                }
+            }
             else if (kind == "s")
             {
                 // s save|load|suspend <папка>: снимок состояния (машина здесь стоит между порциями RunSlice)
@@ -4450,11 +5264,13 @@ int RunPcHeadless(const PcConfig& config, const std::string& dir)
 
                 s >> action >> folder;
 
-                if (m->hv) m->hv->SaveState();
+                m->HoldAps();
+                m->HvSaveAll();
 
                 bool ok = action == "load" ? m->LoadState(folder, error) : m->SaveState(folder, error, action != "suspend");
 
-                if (m->hv) m->hv->LoadState();
+                m->HvLoadAll();
+                m->ReleaseAps();
 
                 if (pcTrace)
                 {
@@ -4632,8 +5448,9 @@ int RunPcHeadless(const PcConfig& config, const std::string& dir)
                 int dy = 0;
                 int buttons = 0;
 
-                s >> dx >> dy >> buttons;
-                m->kbc.MoveMouse(dx, dy, 0, (uint8_t)buttons);
+                int wheel = 0;
+                s >> dx >> dy >> buttons >> wheel;
+                m->kbc.MoveMouse(dx, dy, wheel, (uint8_t)buttons);
             }
         }
 
@@ -4788,6 +5605,45 @@ namespace
         Check(std::filesystem::file_size(ddi) < 4 * 1024 * 1024, "ddi: empty image is small");
 
         const uint64_t far = 400000000ull;     // около 190 ГБ — нужен LBA48
+
+        {
+            // Кэш: переход через 64 КиБ и блок DDI, запись поверх уже прочитанных окон,
+            // вытеснение и повторное открытие. Сравниваем данные целиком, не только первый байт.
+            const std::string cachePath = dir + "\\cache.ddi";
+            std::vector<uint8_t> data(2u * 1024 * 1024), back(data.size());
+            for (size_t i = 0; i < data.size(); i++) data[i] = (uint8_t)((i * 13) ^ (i >> 9));
+            auto checkCached = [&](PcDisk& disk)
+            {
+                std::array<uint8_t, 4096> page{};
+                for (uint32_t at = 0; at < data.size(); at += 65536)
+                {
+                    if (!disk.Read(at / 512, 8, page.data()) || std::memcmp(page.data(), data.data() + at, page.size()) != 0) return false;
+                }
+                return true;
+            };
+            bool ok = CreateDdiDisk(cachePath, 16);
+            {
+                PcDisk d;
+                ok = ok && d.Open(cachePath, false) && d.Write(0, (uint32_t)(data.size() / 512), data.data());
+                ok = ok && d.Read(0, (uint32_t)(back.size() / 512), back.data()) && back == data && checkCached(d);
+                const uint32_t offset = 127 * 512;
+                const uint32_t bytes = 260 * 512;
+                std::fill(data.begin() + offset, data.begin() + offset + bytes, 0xB6);
+                ok = ok && d.Write(offset / 512, bytes / 512, data.data() + offset);
+                ok = ok && d.Read(0, (uint32_t)(back.size() / 512), back.data()) && back == data && checkCached(d);
+                for (uint32_t i = 0; i < 128 && ok; i++)
+                {
+                    const uint32_t at = 8192 + i * 128;
+                    ok = d.Write(at, 1, data.data()) && d.Read(at, 1, back.data());
+                }
+                ok = ok && d.Read(0, (uint32_t)(back.size() / 512), back.data()) && back == data && checkCached(d);
+            }
+            {
+                PcDisk d;
+                ok = ok && d.Open(cachePath, false) && d.Read(0, (uint32_t)(back.size() / 512), back.data()) && back == data && checkCached(d);
+            }
+            Check(ok, "ddi: cache windows, crossing writes, eviction and reopen preserve bytes");
+        }
 
         {
             PcDisk d;
@@ -5894,6 +6750,389 @@ namespace
     }
 
 
+    // ---------------- Dimobox GPU: гость включает режим 64x32x32 и пишет 2D-команды в кольцо ----------------
+    // смена дискеты на ходу: гость должен увидеть линию смены носителя (int13 15h/16h)
+    void TestFloppyChange()
+    {
+        namespace fs = std::filesystem;
+        const fs::path a = fs::temp_directory_path() / "dimobox_floppy_a.img";
+        const fs::path b = fs::temp_directory_path() / "dimobox_floppy_b.img";
+        {
+            std::vector<uint8_t> zero(1474560, 0);
+            for (const fs::path& p : { a, b })
+            {
+                std::ofstream f(p, std::ios::binary);
+                f.write((const char*)zero.data(), zero.size());
+            }
+        }
+
+        PcConfig cfg;
+        cfg.ramMb = 32;
+        cfg.postDelayMs = 0;
+        auto m = std::make_unique<PcMachine>(cfg);
+        m->PowerOn();
+        m->floppy[0].Open(a.string(), true);
+        m->floppy[0].path = a.string();
+
+        auto call13 = [&](uint8_t ah, uint32_t addr)
+        {
+            m->ram[Mark] = 0;
+            X86Emitter e(0x7C00);
+            e.Bytes({ 0xB4, ah });                          // mov ah, функция
+            e.Bytes({ 0xB2, 0x00 });                        // mov dl, 0 (A:)
+            e.Bytes({ 0xCD, 0x13 });                        // int 13h
+            e.Bytes({ 0x88, 0x26 }); e.Word((uint16_t)addr); // mov [addr], ah
+            e.Bytes({ 0xC6, 0x06 }); e.Word((uint16_t)Mark); e.Byte(1);
+            e.Bytes({ 0xEB, 0xFE });                        // jmp $
+            e.Finish();
+            LoadReal(*m, e);
+            RunSteps(*m);
+            return m->ram[addr];
+        };
+
+        Check(call13(0x15, 0x1000) == 0x02, "floppy: дисковод с линией смены");
+        Check(call13(0x16, 0x1001) == 0x00, "floppy: смены не было");
+        m->ChangeMedia(b.string(), "");
+        m->ApplyMedia();
+        Check(call13(0x16, 0x1002) == 0x01, "floppy: смена носителя видна гостю");
+        Check(call13(0x16, 0x1003) == 0x00, "floppy: флаг смены сброшен");
+        m->ChangeMedia("", "");
+        m->ApplyMedia();
+        Check(call13(0x16, 0x1004) == 0x06, "floppy: пустой дисковод");
+        Check(call13(0x15, 0x1005) == 0x02, "floppy: привод есть, носителя нет");
+
+        std::error_code ec;
+        fs::remove(a, ec);
+        fs::remove(b, ec);
+    }
+
+    void TestDimoboxGpu()
+    {
+        PcConfig cfg;
+        cfg.ramMb = 32;
+        cfg.postDelayMs = 0;
+        cfg.vga = "dimobox";
+
+        auto m = std::make_unique<PcMachine>(cfg);
+        m->PowerOn();
+
+        uint16_t io = (uint16_t)(m->pci.Bar(0x10, 1) & ~3u);
+        bool pciOk = m->pci.ReadConfig(0, 0x10, 0, 4) == 0x0001D1B0u && m->pci.ReadConfig(0, 0x10, 0x08, 4) >> 8 == 0x030000u &&
+            io == m->dgpu.ioBase && (m->pci.Bar(0x10, 0) & ~0xFu) == m->lfb;
+
+        const uint32_t ring = 0x20000, src = 0x21000;
+        const uint32_t cmds[] =
+        {
+            0x00060001, 0, 0, 64, 32, 0x00102030,           // FILL весь кадр
+            0x00060001, 4, 4, 8, 8, 0x00FF0000,             // FILL красный квадрат 8x8 в (4,4)
+            0x00070002, 4, 4, 40, 10, 8, 8,                 // COPY квадрата в (40,10)
+            0x00080008, src, 0, 8, 60, 30, 2, 2,            // BLIT_GUEST 2x2 из памяти гостя в (60,30)
+            0x00010000,                                     // NOP
+            0x00020004, 0x1234                              // FENCE
+        };
+        const uint32_t pixels2x2[] = { 0x00010203, 0x00040506, 0x00070809, 0x000A0B0C };
+        const uint32_t tail = (uint32_t)sizeof(cmds);
+
+        {
+            X86Emitter e(0x7C00);
+            EmitEnterPm(e);
+
+            auto out = [&](uint32_t port, uint32_t value)
+            {
+                e.Byte(0xBA); e.Dword(port);                // mov edx, port
+                e.Byte(0xB8); e.Dword(value);               // mov eax, value
+                e.Byte(0xEF);                               // out dx, eax
+            };
+            auto reg = [&](uint32_t index, uint32_t value) { out(io, index); out(io + 4u, value); };
+            auto store = [&](uint32_t address, uint32_t value)
+            {
+                e.Bytes({ 0xC7, 0x05 }); e.Dword(address); e.Dword(value);     // mov dword [address], value
+            };
+
+            reg(PcDimoboxGpu::RegWidth, 64);
+            reg(PcDimoboxGpu::RegHeight, 32);
+            reg(PcDimoboxGpu::RegBpp, 32);
+            reg(PcDimoboxGpu::RegEnable, 1);
+            reg(PcDimoboxGpu::RegIrqMask, 0);
+            reg(PcDimoboxGpu::RegRingLo, ring);
+            reg(PcDimoboxGpu::RegRingHi, 0);
+            reg(PcDimoboxGpu::RegRingSize, 4096);
+
+            for (uint32_t i = 0; i < 4; i++)
+            {
+                store(src + (i / 2) * 8 + (i % 2) * 4, pixels2x2[i]);
+            }
+
+            for (uint32_t i = 0; i < sizeof(cmds) / 4; i++)
+            {
+                store(ring + i * 4, cmds[i]);
+            }
+
+            out(io + 8u, tail);                             // звонок: новый хвост кольца
+            EmitMark32(e);
+            EmitGdt(e);
+            e.Label("tss"); e.Label("tss2");
+            e.Finish();
+            LoadReal(*m, e);
+            RunSteps(*m);
+        }
+
+        auto get = [&](uint32_t index) { m->IoWrite(io, index, 4); return m->IoRead((uint16_t)(io + 4), 4); };
+
+        bool ran = m->ram[Mark] != 0;
+        bool modeOk = m->dgpu.On() && m->vga.vbe.enabled && m->vga.vbe.width == 64 && m->vga.vbe.height == 32 &&
+            get(PcDimoboxGpu::RegPitch) == 256 && get(PcDimoboxGpu::RegId) == PcDimoboxGpu::Magic;
+        bool ringOk = get(PcDimoboxGpu::RegRingHead) == tail && get(PcDimoboxGpu::RegFence) == 0x1234 &&
+            get(PcDimoboxGpu::RegError) == 0 && get(PcDimoboxGpu::RegCommands) == 6 && (m->IoRead((uint16_t)(io + 12), 4) & PcDimoboxGpu::IrqFence);
+
+        // ожидаемый кадр
+        std::vector<uint32_t> expect(64 * 32, 0xFF102030u);
+
+        for (int y = 0; y < 8; y++)
+        {
+            for (int x = 0; x < 8; x++)
+            {
+                expect[(4 + y) * 64 + 4 + x] = 0xFFFF0000u;
+                expect[(10 + y) * 64 + 40 + x] = 0xFFFF0000u;
+            }
+        }
+
+        for (int i = 0; i < 4; i++)
+        {
+            expect[(30 + i / 2) * 64 + 60 + i % 2] = 0xFF000000u | pixels2x2[i];
+        }
+
+        std::vector<uint32_t> frame(PcMaxFrameWidth * 64);
+        int w = 0, h = 0;
+        RenderPcScreen(*m, frame.data(), w, h, false);
+        bool frameOk = w == 64 && h == 32 && std::equal(expect.begin(), expect.end(), frame.begin());
+
+        // неверная команда: ошибка, но кольцо идёт дальше
+        m->cpu.PhysWrite32(ring + tail, 0x00010077);
+        m->IoWrite((uint16_t)(io + 8), tail + 4, 4);
+        bool errorOk = get(PcDimoboxGpu::RegError) == PcDimoboxGpu::ErrBadCommand && get(PcDimoboxGpu::RegRingHead) == tail + 4;
+
+        m->IoWrite(io, PcDimoboxGpu::RegEnable, 4);
+        m->IoWrite((uint16_t)(io + 4), 0, 4);
+        bool offOk = !m->vga.vbe.enabled;
+
+        if (!(pciOk && ran && modeOk && ringOk && frameOk && errorOk && offOk))
+        {
+            std::printf("  dimobox gpu: pci %d ran %d mode %d ring %d frame %d error %d off %d (io %04X head %u fence %X err %u cmds %u %dx%d)\n",
+                pciOk, ran, modeOk, ringOk, frameOk, errorOk, offOk, io, get(PcDimoboxGpu::RegRingHead), get(PcDimoboxGpu::RegFence),
+                get(PcDimoboxGpu::RegError), get(PcDimoboxGpu::RegCommands), w, h);
+        }
+
+        Check(pciOk && ran && modeOk && ringOk && frameOk && errorOk && offOk, "Dimobox GPU: guest sets mode, ring FILL/COPY/BLIT/FENCE, frame matches");
+    }
+
+    // Dimobox GPU, 3D: кольцо с командами SVGA3D — поверхность-цель 64x32, буфер вершин из памяти гостя (GMR D1B0xxxx),
+    // контекст, очистка, треугольник (фиксированный конвейер, POSITIONT + цвет), PRESENT в кадр карты
+    void TestDimoboxGpu3d()
+    {
+        PcConfig cfg;
+        cfg.ramMb = 32;
+        cfg.postDelayMs = 0;
+        cfg.vga = "dimobox";
+
+        auto m = std::make_unique<PcMachine>(cfg);
+        m->PowerOn();
+
+        const uint16_t io = m->dgpu.ioBase;
+        auto set = [&](uint32_t index, uint32_t value) { m->IoWrite(io, index, 4); m->IoWrite((uint16_t)(io + 4), value, 4); };
+        auto get = [&](uint32_t index) { m->IoWrite(io, index, 4); return m->IoRead((uint16_t)(io + 4), 4); };
+
+        set(PcDimoboxGpu::RegWidth, 64);
+        set(PcDimoboxGpu::RegHeight, 32);
+        set(PcDimoboxGpu::RegBpp, 32);
+        set(PcDimoboxGpu::RegEnable, 1);
+
+        const uint32_t ring = 0x20000, verts = 0x22000;
+        set(PcDimoboxGpu::RegRingLo, ring);
+        set(PcDimoboxGpu::RegRingHi, 0);
+        set(PcDimoboxGpu::RegRingSize, 4096);
+
+        // вершины: x, y, z, rhw (float) + цвет ARGB; по часовой стрелке на экране
+        auto fbits = [](float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; };
+        const uint32_t vdata[] =
+        {
+            fbits(8), fbits(4), fbits(0.5f), fbits(1), 0xFF00FF00u,
+            fbits(56), fbits(4), fbits(0.5f), fbits(1), 0xFF00FF00u,
+            fbits(32), fbits(28), fbits(0.5f), fbits(1), 0xFF00FF00u,
+        };
+        const uint32_t vbytes = (uint32_t)sizeof(vdata);
+        m->MemWrite(verts, vdata, vbytes);
+
+        std::vector<uint32_t> cmds;
+        auto cmd3d = [&](uint32_t id, std::initializer_list<uint32_t> body)
+        {
+            cmds.push_back(PcDimoboxGpu::Cmd3d | (uint32_t)(body.size() + 2) << 16);
+            cmds.push_back(id);
+            cmds.insert(cmds.end(), body);
+        };
+
+        cmd3d(1040, { 1, 0, 2, 1, 0, 0, 0, 0, 0, 64, 32, 1 });                     // SURFACE_DEFINE 1: A8R8G8B8 64x32
+        cmd3d(1040, { 2, 1u << 4, 37, 1, 0, 0, 0, 0, 0, vbytes, 1, 1 });           // SURFACE_DEFINE 2: буфер вершин
+        cmd3d(1045, { 7 });                                                        // CONTEXT_DEFINE 7
+        cmd3d(1050, { 7, 2, 1, 0, 0 });                                            // SETRENDERTARGET цвет 0 = 1
+        cmd3d(1055, { 7, 0, 0, 64, 32 });                                          // SETVIEWPORT
+        cmd3d(1057, { 7, 1, 0xFF000080u, fbits(1), 0 });                           // CLEAR цвет
+        cmd3d(1044, { PcDimoboxGpu::GmrPhys, verts, vbytes, 2, 0, 0, 1,            // SURFACE_DMA память гостя -> 2
+            0, 0, 0, vbytes, 1, 1, 0, 0, 0 });
+        cmd3d(1049, { 7, 35, 3 });                                                 // CULLMODE = BACK (D3DCULL_CCW): треугольник по часовой виден
+        cmd3d(1063, { 7, 2, 1,                                                     // DRAW_PRIMITIVES: 2 описания, 1 диапазон
+            3, 0, 9, 0, 2, 0, 20, 0, 0,                                            //   FLOAT4 POSITIONT
+            4, 0, 10, 0, 2, 16, 20, 0, 0,                                          //   D3DCOLOR COLOR0
+            1, 1, 0xFFFFFFFFu, 0, 0, 0, 0 });                                      //   список треугольников, 1 шт.
+        cmd3d(1058, { 1, 0, 0, 64, 32, 0, 0 });                                    // PRESENT в кадр
+        cmds.push_back(0x00020004);                                                // FENCE
+        cmds.push_back(0x3D);
+
+        m->MemWrite(ring, cmds.data(), cmds.size() * 4);
+        const uint32_t tail = (uint32_t)cmds.size() * 4;
+        m->IoWrite((uint16_t)(io + 8), tail, 4);
+
+        bool capsOk = (get(PcDimoboxGpu::RegCaps) & PcDimoboxGpu::Cap3d) != 0;
+        bool ringOk = get(PcDimoboxGpu::RegRingHead) == tail && get(PcDimoboxGpu::RegFence) == 0x3D && get(PcDimoboxGpu::RegError) == 0;
+
+        std::vector<uint32_t> frame(PcMaxFrameWidth * 64);
+        int w = 0, h = 0;
+        RenderPcScreen(*m, frame.data(), w, h, false);
+
+        auto at = [&](int x, int y) { return frame[(size_t)y * w + x] | 0xFF000000u; };
+        uint32_t inside = w == 64 ? at(32, 10) : 0, outside = w == 64 ? at(2, 30) : 0, corner = w == 64 ? at(60, 2) : 0;
+        int green = 0;
+
+        for (int y = 0; w == 64 && y < 32; y++)
+        {
+            for (int x = 0; x < 64; x++)
+            {
+                green += at(x, y) == 0xFF00FF00u;
+            }
+        }
+
+        // площадь треугольника 48*24/2 = 576 точек; GL и программный растеризатор могут разойтись на краях
+        bool frameOk = w == 64 && h == 32 && inside == 0xFF00FF00u && outside == 0xFF000080u && corner == 0xFF000080u &&
+            green > 500 && green < 650;
+        bool countsOk = m->dgpu.svga3d.draws == 1 && m->dgpu.svga3d.presents == 1 && m->dgpu.svga3d.dmas == 1;
+
+        if (!(capsOk && ringOk && frameOk && countsOk))
+        {
+            std::printf("  dimobox gpu 3d: caps %d ring %d frame %d counts %d (head %u err %u %dx%d inside %08X outside %08X corner %08X green %d)\n",
+                capsOk, ringOk, frameOk, countsOk, get(PcDimoboxGpu::RegRingHead), get(PcDimoboxGpu::RegError), w, h, inside, outside, corner, green);
+        }
+
+        Check(capsOk && ringOk && frameOk && countsOk, "Dimobox GPU 3D: ring SVGA3D surface/DMA/clear/triangle/present, frame matches");
+
+        if (frameOk)
+        {
+            // Обрезка: источник (32,10) должен попасть в (0,0), соседние пиксели не меняются.
+            const uint32_t clipped[] = { 1, uint32_t(-2), uint32_t(-1), 3, 2, 30, 9 };
+            m->dgpu.svga3d.Command(1058, clipped, sizeof(clipped));
+            RenderPcScreen(*m, frame.data(), w, h, false);
+            Check(at(0, 0) == inside && at(1, 0) == outside && at(32, 10) == inside, "Dimobox GPU 3D: PRESENT clips a negative destination");
+        }
+
+        // тот же треугольник через вершинный шейдер vs_2_0 (координаты отсечения) и отсечение задних граней, как в играх
+        const uint32_t cdata[] =
+        {
+            fbits(-0.75f), fbits(0.75f), fbits(0.5f), fbits(1), 0xFF00FF00u,
+            fbits(0.75f), fbits(0.75f), fbits(0.5f), fbits(1), 0xFF00FF00u,
+            fbits(0.0f), fbits(-0.75f), fbits(0.5f), fbits(1), 0xFF00FF00u,
+        };
+        m->MemWrite(verts, cdata, vbytes);
+
+        cmds.clear();
+        cmd3d(1057, { 7, 1, 0xFF000080u, fbits(1), 0 });                           // CLEAR цвет
+        cmd3d(1044, { PcDimoboxGpu::GmrPhys, verts, vbytes, 2, 0, 0, 1,
+            0, 0, 0, vbytes, 1, 1, 0, 0, 0 });
+        cmd3d(1059, { 7, 5, 1,                                                     // SHADER_DEFINE vs 5
+            0xFFFE0200u,                                                           //   vs_2_0
+            0x0200001Fu, 0x80000000u, 0x900F0000u,                                 //   dcl_position v0
+            0x0200001Fu, 0x8000000Au, 0x900F0001u,                                 //   dcl_color v1
+            0x02000001u, 0xC00F0000u, 0x90E40000u,                                 //   mov oPos, v0
+            0x02000001u, 0xD00F0000u, 0x90E40001u,                                 //   mov oD0, v1
+            0x0000FFFFu });
+        cmd3d(1061, { 7, 1, 5 });                                                  // SET_SHADER vs 5
+        cmd3d(1063, { 7, 2, 1,
+            3, 0, 0, 0, 2, 0, 20, 0, 0,                                            //   FLOAT4 POSITION
+            4, 0, 10, 0, 2, 16, 20, 0, 0,                                          //   D3DCOLOR COLOR0
+            1, 1, 0xFFFFFFFFu, 0, 0, 0, 0 });
+        cmd3d(1058, { 1, 0, 0, 64, 32, 0, 0 });
+        cmds.push_back(0x00020004);
+        cmds.push_back(0x3E);
+
+        m->MemWrite(ring + tail, cmds.data(), cmds.size() * 4);
+        const uint32_t tail2 = tail + (uint32_t)cmds.size() * 4;
+        m->IoWrite((uint16_t)(io + 8), tail2, 4);
+
+        RenderPcScreen(*m, frame.data(), w, h, false);
+        green = 0;
+
+        for (int y = 0; w == 64 && y < 32; y++)
+        {
+            for (int x = 0; x < 64; x++)
+            {
+                green += at(x, y) == 0xFF00FF00u;
+            }
+        }
+
+        inside = w == 64 ? at(32, 10) : 0;
+        bool vsOk = get(PcDimoboxGpu::RegFence) == 0x3E && inside == 0xFF00FF00u && green > 500 && green < 650;
+
+        if (!vsOk)
+        {
+            std::printf("  dimobox gpu 3d vs: fence %X err %u inside %08X green %d\n", get(PcDimoboxGpu::RegFence), get(PcDimoboxGpu::RegError), inside, green);
+        }
+
+        Check(vsOk, "Dimobox GPU 3D: vs_2_0 triangle clockwise with back-face culling stays visible");
+
+        // Fixed function: TEXCOORD4, a negative U outside a non-power-of-two
+        // texture, then a second stage reading COLOR1 through an argument.
+        auto send = [&](uint32_t id, std::initializer_list<uint32_t> body)
+        {
+            m->dgpu.svga3d.Command(id, body.begin(), (uint32_t)body.size() * 4);
+        };
+        send(1045, { 8 });
+        send(1050, { 8, 2, 1, 0, 0 });
+        send(1055, { 8, 0, 0, 64, 32 });
+        send(1040, { 3, 1u << 4, 37, 1, 0, 0, 0, 0, 0, 96, 1, 1 });
+        send(1040, { 4, 0, 2, 1, 0, 0, 0, 0, 0, 3, 1, 1 });
+        const uint32_t texels[] = { 0xFF400000u, 0xFF004000u, 0xFF000040u };
+        m->MemWrite(verts + 256, texels, sizeof(texels));
+        send(1044, { PcDimoboxGpu::GmrPhys, verts + 256, 12, 4, 0, 0, 1, 0, 0, 0, 3, 1, 1, 0, 0, 0 });
+        send(1051, { 8, 0, 1, 4, 0, 14, 4, 0, 8, 1, 0, 9, 3 });
+        auto textured = [&](float u)
+        {
+            const uint32_t data[] = {
+                fbits(8), fbits(4), fbits(0.5f), fbits(1), 0xFFFFFFFFu, 0xFF102030u, fbits(u), fbits(0.5f),
+                fbits(56), fbits(4), fbits(0.5f), fbits(1), 0xFFFFFFFFu, 0xFF102030u, fbits(u), fbits(0.5f),
+                fbits(32), fbits(28), fbits(0.5f), fbits(1), 0xFFFFFFFFu, 0xFF102030u, fbits(u), fbits(0.5f),
+            };
+            m->MemWrite(verts, data, sizeof(data));
+            send(1044, { PcDimoboxGpu::GmrPhys, verts, 96, 3, 0, 0, 1, 0, 0, 0, 96, 1, 1, 0, 0, 0 });
+            send(1063, { 8, 4, 1,
+                3, 0, 9, 0, 3, 0, 32, 0, 0,
+                4, 0, 10, 0, 3, 16, 32, 0, 0,
+                4, 0, 10, 1, 3, 20, 32, 0, 0,
+                1, 0, 5, 4, 3, 24, 32, 0, 0,
+                1, 1, 0xFFFFFFFFu, 0, 0, 0, 0 });
+            send(1058, { 1, 0, 0, 64, 32, 0, 0 });
+            RenderPcScreen(*m, frame.data(), w, h, false);
+            return w == 64 && h == 32 ? at(32, 10) : 0u;
+        };
+        Check(textured(-0.125f) == 0xFF000040u, "Dimobox GPU 3D: TEXCOORD4 and negative wrap on 3x1 texture");
+        send(1051, { 8, 0, 8, 2 });
+        Check(textured(-0.125f) == 0xFF400000u, "Dimobox GPU 3D: mirror at negative U");
+        send(1051, { 8, 0, 8, 1, 0, 11, 2 });
+        Check(textured(0) == 0xFF200020u, "Dimobox GPU 3D: bilinear filtering across wrap seam");
+        send(1051, { 8, 1, 2, 5, 1, 3, 5 });
+        Check(textured(0) == 0xFF302050u, "Dimobox GPU 3D: second stage adds COLOR1 without SPECULARENABLE");
+        send(1057, { 8, 1, 0xFF223344u, fbits(1), 0 });
+        send(1049, { 8, 47, 2 });
+        Check(textured(0) == 0xFF222044u, "Dimobox GPU 3D: masked write preserves red and blue");
+    }
+
     // ---------------- HPET, AHCI, Sound Blaster 16, OPL3, NE2000 + NAT, DISPI, fw_cfg ----------------
     void TestDevices()
     {
@@ -6265,6 +7504,14 @@ namespace
             Check(PcNatSelfTest(), "net: NAT TCP connection from the guest to a host server, data both ways");
         }
 
+        // все строки интерфейса на 10 языках: буквы без «?» в шрифте экрана (оболочка, BIOS)
+        {
+            std::string badText;
+            int bad = Lang::CheckScreenText(&badText);
+            if (bad) std::printf("    lang: %s", badText.c_str());
+            Check(bad == 0, "lang: every UI string in every language maps to the screen font without '?'");
+        }
+
         m.reset();
 
         std::filesystem::remove(hddPath);
@@ -6534,6 +7781,396 @@ namespace
 }
 
 
+int RunDdiCacheBenchmark()
+{
+    const auto file = std::filesystem::temp_directory_path() /
+        ("dimobox-ddi-bench-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".ddi");
+    std::vector<uint8_t> data(32u * 1024 * 1024), back(4096);
+    for (size_t i = 0; i < data.size(); i++) data[i] = (uint8_t)((i * 13) ^ (i >> 9) ^ (i >> 17));
+    bool ok = CreateDdiDisk(file.string(), 64);
+    {
+        PcDisk d;
+        ok = ok && d.Open(file.string(), false) && d.Write(0, (uint32_t)(data.size() / 512), data.data());
+    }
+    double ms = 0, sequentialMs = 0;
+    {
+        PcDisk d;
+        ok = ok && d.Open(file.string(), false);
+        uint32_t random = 0x12345678;
+        const auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < 4096 && ok; i++)
+        {
+            random ^= random << 13; random ^= random >> 17; random ^= random << 5;
+            const uint32_t at = (random % (data.size() / 4096)) * 4096;
+            ok = d.Read(at / 512, 8, back.data()) && std::memcmp(back.data(), data.data() + at, back.size()) == 0;
+        }
+        ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        back.resize(128 * 1024);
+        const auto sequentialStart = std::chrono::steady_clock::now();
+        for (size_t at = 0; at < data.size() && ok; at += back.size())
+        {
+            ok = d.Read(at / 512, (uint32_t)(back.size() / 512), back.data()) &&
+                std::memcmp(back.data(), data.data() + at, back.size()) == 0;
+        }
+        sequentialMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sequentialStart).count();
+    }
+    std::filesystem::remove(file);
+    std::printf("DDI cache: %s, 4096 scattered 4KiB reads in %.2f ms\n", ok ? "PASS" : "FAIL", ms);
+    std::printf("DDI cache: sequential 32MiB read in %.2f ms\n", sequentialMs);
+    PcDisk::PrintIoStats();
+    return ok ? 0 : 1;
+}
+
+
+int RunHyperMmioTests()
+{
+    std::string why;
+    if (!PcHyper::Available(&why))
+    {
+        std::printf("WHPX unavailable: %s\n", why.c_str());
+        return 77;
+    }
+
+    PcHyper::forceOff = false;
+    auto m = NewMachine();
+    if (!m->hv)
+    {
+        std::printf("WHPX startup failed: %s\n", m->hyperStatus.c_str());
+        return 1;
+    }
+
+    // Первые 2 МиБ — RAM, следующие 2 МиБ — псевдоним IOAPIC: проверяем именно MMIO, не память.
+    std::memset(m->ram + 0x70000, 0, 0x3000);
+    auto put64 = [&](uint32_t at, uint64_t v) { std::memcpy(m->ram + at, &v, 8); };
+    put64(0x70000, 0x71003);
+    put64(0x71000, 0x72003);
+    put64(0x72000, 0x83);
+    put64(0x72008, 0xFEC00083);
+    put64(0x72010, 0xFEE00083);
+
+    X86Emitter e(0x7C00);
+    e.Byte(0xFA);
+    e.Bytes({ 0x0F, 0x01, 0x16 }); e.Abs16("gdtr");
+    e.Bytes({ 0x66, 0x0F, 0x20, 0xE0, 0x66, 0x83, 0xC8, 0x20, 0x66, 0x0F, 0x22, 0xE0 });
+    e.Bytes({ 0x66, 0xB8, 0x00, 0x00, 0x07, 0x00, 0x66, 0x0F, 0x22, 0xD8 });
+    e.Bytes({ 0x66, 0xB9, 0x80, 0x00, 0x00, 0xC0, 0x0F, 0x32 });
+    e.Bytes({ 0x66, 0x0D, 0x00, 0x01, 0x00, 0x00, 0x0F, 0x30 });
+    e.Bytes({ 0x66, 0x0F, 0x20, 0xC0, 0x66, 0x0D, 0x01, 0x00, 0x00, 0x80, 0x66, 0x0F, 0x22, 0xC0 });
+    e.Byte(0xEA); e.Abs16("long"); e.Word(8);
+    e.Label("long");
+    e.Bytes({ 0x66, 0xB8, 0x10, 0, 0x8E, 0xD8, 0x8E, 0xC0, 0x8E, 0xD0 });
+    e.Bytes({ 0x41, 0xB8 }); e.Dword(0x200000);                       // r8d = IOAPIC
+    e.Bytes({ 0x41, 0xC7, 0x00 }); e.Dword(0);                       // [r8] = индекс ID
+    e.Bytes({ 0x41, 0xB9 }); e.Dword(0x03000000);
+    e.Bytes({ 0x45, 0x89, 0x48, 0x10 });                            // [r8+10h] = r9d
+    e.Bytes({ 0x49, 0xC7, 0xC1, 0xFF, 0xFF, 0xFF, 0xFF });          // r9 = -1
+    e.Bytes({ 0x45, 0x8B, 0x48, 0x10 });                            // r9d = [r8+10h], старшие 32 бита -> 0
+    e.Bytes({ 0x4C, 0x89, 0x0C, 0x25 }); e.Dword(0x5000);
+    e.Byte(0xB8); e.Dword(1);
+    e.Byte(0xA3); e.Dword(0x200000); e.Dword(0);                     // moffs64: индекс версии
+    e.Byte(0xA1); e.Dword(0x200010); e.Dword(0);                     // EAX = версия
+    e.Byte(0xA3); e.Dword(0x5008); e.Dword(0);
+    e.Bytes({ 0x44, 0x8B, 0x14, 0x25 }); e.Dword(0x200010);          // r10d = версия, SIB+disp32
+    e.Bytes({ 0x4C, 0x89, 0x14, 0x25 }); e.Dword(0x5010);
+    // REX.W остаётся на общем обработчике, соседнее слово IOAPIC возвращает 0.
+    e.Bytes({ 0x49, 0x8B, 0x40, 0x10 });
+    e.Bytes({ 0x48, 0x89, 0x04, 0x25 }); e.Dword(0x5018);
+    // TPR синхронизируется с CR8 до и после быстрого MMIO, как и в общем обработчике.
+    e.Bytes({ 0x41, 0xB8 }); e.Dword(0x400000);
+    e.Bytes({ 0x41, 0xC7, 0x80 }); e.Dword(0x80); e.Dword(0x50);
+    e.Bytes({ 0x44, 0x0F, 0x20, 0xC0 });                             // rax = CR8
+    e.Bytes({ 0x48, 0x89, 0x04, 0x25 }); e.Dword(0x5020);
+    e.Bytes({ 0x41, 0x8B, 0x80 }); e.Dword(0x80);
+    e.Byte(0xA3); e.Dword(0x5028); e.Dword(0);
+    e.Bytes({ 0x41, 0xC7, 0x80 }); e.Dword(0x80); e.Dword(0);
+    e.Bytes({ 0x41, 0xB8 }); e.Dword(0x200000);
+    e.Byte(0xB9); e.Dword(20000);
+    e.Label("mmio_loop");
+    e.Bytes({ 0x41, 0x8B, 0x40, 0x10 });
+    e.Bytes({ 0x83, 0xE9, 1, 0x0F, 0x85 }); e.Rel32("mmio_loop");
+    e.Bytes({ 0xC6, 0x04, 0x25 }); e.Dword(Mark); e.Byte(1);
+    e.Byte(0xF4);
+    e.Align(8);
+    e.Label("gdt");
+    e.Bytes({ 0, 0, 0, 0, 0, 0, 0, 0 });
+    e.Bytes({ 0xFF, 0xFF, 0, 0, 0, 0x9A, 0xAF, 0 });
+    e.Bytes({ 0xFF, 0xFF, 0, 0, 0, 0x92, 0xCF, 0 });
+    e.Label("gdtr"); e.Word(23); e.Abs32("gdt"); e.Finish();
+    LoadReal(*m, e);
+    const auto started = std::chrono::steady_clock::now();
+    bool reached = RunUntilMark(*m, 5000);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    uint64_t result[6] = {};
+    std::memcpy(result, m->ram + 0x5000, sizeof(result));
+    bool ok = reached && m->hv && !m->hv->failed && result[0] == 0x03000000 &&
+        result[1] == 0x00170011 && result[2] == 0x00170011 && result[3] == 0x00170011 && result[4] == 5 && result[5] == 0x50;
+    std::printf("WHPX x64 MMIO: %s, ID=%llX version=%llX SIB=%llX fast=%llu\n", ok ? "PASS" : "FAIL",
+        (unsigned long long)result[0], (unsigned long long)result[1], (unsigned long long)result[2],
+        m->hv ? (unsigned long long)m->hv->fastMmio : 0);
+    std::printf("WHPX MMIO: CR8=%llu TPR=%llX, 20000 reads in %.2f ms\n",
+        (unsigned long long)result[4], (unsigned long long)result[5], ms);
+    return ok ? 0 : 1;
+}
+
+
+extern bool PcPppSelfTest();
+
+static void TestDialup()
+{
+    Check(PcPppSelfTest(), "PPP: negotiation, framing, authentication and bidirectional IPv4");
+    PcConfig cfg;
+    cfg.ramMb = 16;
+    cfg.postDelayMs = 0;
+    cfg.isaOnly = true;
+    cfg.modem = true;
+    cfg.network = true;
+    auto m = std::make_unique<PcMachine>(cfg);
+    m->PowerOn();
+    auto read = [&](int reg) { return m->IoRead(0x2F8 + reg, 1); };
+    auto write = [&](int reg, int value) { m->IoWrite(0x2F8 + reg, value, 1); };
+    auto send = [&](const char* command) { while (*command) write(0, *command++); };
+    auto receive = [&]() {
+        std::string text;
+        while ((read(5) & 1) && text.size() < 4096) text += (char)read(0);
+        return text;
+    };
+    Check(m->ram[0x402] == 0xF8 && m->ram[0x403] == 2 &&
+          (m->ram[0x411] & 14) == 4 && !m->pci.network,
+          "COM2: BIOS reports second UART, no duplicate NAT NIC");
+    write(3, 0x80);
+    write(0, 3);
+    write(1, 0);
+    Check(read(0) == 3 && read(1) == 0, "COM2: divisor latch");
+    write(3, 3);
+    write(4, 0x1F);
+    write(0, 0xA5);
+    Check((read(6) & 0xF0) == 0xF0 && read(0) == 0xA5 && (read(5) & 1) == 0,
+          "COM2: diagnostic loopback and line status");
+    write(4, 11); write(2, 7); write(1, 1);
+    send("ate0v1q0&d2&c1s0=0\r");
+    Check(read(2) == 0xC4 && receive().find("\r\nOK\r\n") != std::string::npos && read(2) == 0xC1,
+          "COM2: 16550A receive interrupt and Hayes initialization");
+    send("ATQ0V0\r");
+    Check(receive() == "0\r", "COM2: numeric Hayes result");
+    send("ATV1\r");
+    receive();
+    send("ATDT1234\r");
+    Check(receive() == "\r\nNO CARRIER\r\n" && !(read(6) & 128),
+          "COM2: only local virtual number 555 can connect");
+    send("ATDT555\r");
+    auto reply = receive();
+    Check(reply.find("\r\nCONNECT\r\n\x7E") == 0 && (read(6) & 128) && m->SerialLog().empty(),
+          "COM2: carrier then LCP, isolated from COM1 log");
+    // A real serial byte stream. Negotiate the link, then ping the internal
+    // gateway through both PPP directions and NAT, with no external traffic.
+    auto frame = [&](std::vector<uint8_t> bytes) {
+        uint16_t crc = 0xFFFF;
+        for (auto v : bytes)
+        {
+            crc ^= v;
+            for (int bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ ((crc & 1) ? 0x8408 : 0);
+        }
+        bytes.push_back(uint8_t(~crc));
+        bytes.push_back(uint8_t((~crc) >> 8));
+        write(0, 0x7E);
+        for (auto v : bytes)
+        {
+            if (v < 32 || v == 0x7D || v == 0x7E) { write(0, 0x7D); v ^= 0x20; }
+            write(0, v);
+        }
+        write(0, 0x7E);
+    };
+    frame({255,3,192,33,2,1,0,10,2,6,0,0,0,0}); // LCP ack
+    frame({255,3,192,33,1,9,0,4});
+    receive();
+    frame({255,3,128,33,2,2,0,10,3,6,10,0,2,2}); // IPCP ack
+    frame({255,3,128,33,1,10,0,16,3,6,10,0,2,15,129,6,10,0,2,3});
+    receive();
+    frame({255,3,0,33,0x45,0,0,28,0,0,0,0,64,1,0x62,0xD1,10,0,2,15,10,0,2,2,
+           8,0,0xE5,0xCA,0x12,0x34,0,1});
+    m->modem->Update();
+    std::vector<uint8_t> echo;
+    bool escaped = false;
+    for (uint8_t v : receive())
+    {
+        if (escaped) { echo.push_back(v ^ 32); escaped = false; }
+        else if (v == 0x7D) escaped = true;
+        else if (v != 0x7E) echo.push_back(v);
+    }
+    Check(echo.size() == 34 && echo[2] == 0 && echo[3] == 0x21 && echo[13] == 1 &&
+          echo[19] == 2 && echo[23] == 15 && echo[24] == 0 && echo[28] == 0x12 && echo[29] == 0x34,
+          "COM2: serial LCP and IPCP followed by NAT gateway ICMP echo");
+    write(4, 10);
+    Check(!(read(6) & 128) && receive() == "\r\nNO CARRIER\r\n", "COM2: DTR closes PPP");
+    cfg.network = false;
+    m = std::make_unique<PcMachine>(cfg);
+    m->PowerOn();
+    send("ATDP555\r");
+    Check(receive().find("NO CARRIER") != std::string::npos, "COM2: network disabled");
+}
+
+static void TestLegacyMachine()
+{
+    PcConfig cfg;
+    cfg.ramMb = 16; cfg.isaOnly = true; cfg.scsi = true; cfg.postDelayMs = 0;
+    auto m = std::make_unique<PcMachine>(cfg);
+    m->PowerOn();
+    m->IoWrite(0xCF8, 0x80000000, 4);
+    Check(m->IoRead(0xCFC, 4) == 0xFFFFFFFF && !m->pci.enabled && m->bmBase == 0,
+        "ISA machine: PCI enumeration and bus master disabled");
+    Check(!m->config.acpi && !m->config.usb && !m->config.hda && !m->config.ac97 && m->net.model == 0,
+        "ISA machine: legacy devices selected");
+    m->IoWrite(0x226, 1, 1); m->IoWrite(0x226, 0, 1);
+    Check(m->IoRead(0x22A, 1) == 0xAA, "ISA SB16 DSP reset reply");
+    m->IoWrite(0x331, 0x0B, 1);
+    Check(m->IoRead(0x331, 1) == 0x40 && m->IoRead(0x331, 1) == 4 && m->IoRead(0x331, 1) == 7,
+        "ISA SCSI routed to ports: DMA6 / IRQ11 / ID7");
+
+    auto mixer = [&](uint8_t index, uint8_t value)
+    {
+        m->IoWrite(0x224, index, 1);
+        m->IoWrite(0x225, value, 1);
+        return m->IoRead(0x225, 1);
+    };
+    Check(mixer(0x81, 0x42) == 0x22 && mixer(0x81, 0x88) == 0x88 &&
+        mixer(0x80, 4) == 4, "ISA SB16: DMA6 reserved for AHA, allow DMA3/7 and IRQ7");
+    mixer(0, 0);
+    m->pic.Write(0x21, 0x7F); // разрешён только IRQ7
+    m->IoWrite(0x22C, 0xF3, 1);
+    m->IoWrite(0x224, 0x82, 1);
+    Check(m->IrqPending() && m->AcknowledgeIrq() == 0x0F && m->IoRead(0x225, 1) == 2,
+        "ISA SB16: mixer reset preserves selected IRQ");
+    m->IoWrite(0x22C, 0x10, 1); m->IoWrite(0x22C, 0xFF, 1);
+    m->IoWrite(0x226, 1, 1); m->IoWrite(0x226, 0, 1);
+    short silence[4] = {};
+    m->sb16.Mix(silence, 4, 44100);
+    Check(m->IoRead(0x225, 1) == 0 && !silence[0], "ISA SB16: DSP reset discards pending IRQ and queued PCM");
+
+    VmConfig saved, restored;
+    saved.isaOnly = true; saved.scsi = true; saved.scsiImages[6] = "disk6.img"; saved.scsiCd[3] = true;
+    std::string file = TempFile("dimobox_legacy_vm.cfg");
+    Check(saved.Save(file) && VmConfig::Load(file, restored) && restored.isaOnly && restored.scsi &&
+        restored.scsiImages[6] == "disk6.img" && restored.scsiCd[3], "legacy VM configuration roundtrip");
+    std::remove(file.c_str());
+}
+
+
+// IDE и ATAPI на одном шлейфе, как в ВМ с общей папкой и ISO.
+static void TestLegacyStorage()
+{
+    namespace fs = std::filesystem;
+    auto dir = fs::temp_directory_path() / ("dimobox_legacy_" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    if (!fs::create_directory(dir))
+    {
+        Check(false, "legacy storage: cannot create test directory");
+        return;
+    }
+
+    PcConfig cfg;
+    cfg.ramMb = 16;
+    cfg.vramMb = 4;
+    cfg.isaOnly = cfg.scsi = true;
+    cfg.postDelayMs = 0;
+    cfg.win9xLogoFix = false;
+    cfg.network = false;
+    cfg.sharedFolder = (dir / "shared").string();
+    cfg.sharedImage = (dir / "shared.vfat").string();
+    cfg.cdrom = (dir / "cd.iso").string();
+    cfg.hdd = (dir / "system.img").string();
+    fs::create_directory(dir / "shared");
+    std::ofstream(dir / "shared" / "sample.txt") << "test";
+    WriteFile(cfg.cdrom, std::vector<uint8_t>(32 * 2048, 0x63));
+    WriteFile(cfg.hdd, std::vector<uint8_t>(1024 * 1024, 0));
+    for (int i = 0; i < 7; ++i)
+    {
+        cfg.scsiImages[i] = (dir / ("scsi" + std::to_string(i) + ".img")).string();
+        WriteFile(cfg.scsiImages[i], std::vector<uint8_t>(1024 * 1024, uint8_t(0xA0 + i)));
+    }
+    auto m = std::make_unique<PcMachine>(cfg);
+    m->AttachShared();
+    m->PowerOn();
+    auto out = [&](uint16_t port, uint8_t v) { m->IoWrite(port, v, 1); };
+    auto in = [&](uint16_t port) { return m->IoRead(port, 1); };
+    auto snapshot = (dir / "snapshot").string();
+    std::string error;
+    out(0x1F6, 0xB0);
+    out(0x176, 0xB0);
+    Check(m->sharedOnPrimary && in(0x1F7) == 0x50 && in(0x177) == 0,
+        "Win98: shared HDD on primary IDE slave, CD alone on secondary");
+    bool primarySaved = m->SaveState(snapshot, error, false);
+    m->ConnectShared(false);
+    Check(primarySaved && m->LoadState(snapshot, error) && m->sharedOnPrimary &&
+        in(0x1F7) == 0x50 && in(0x177) == 0, "snapshot: restore primary shared disk");
+
+    // Старая схема с обоими устройствами на вторичном шлейфе (USB, AHCI, старые снимки).
+    m->ConnectShared(false);
+    out(0x376, 6); out(0x376, 2);
+    out(0x176, 0xA0);
+    out(0x177, 0xEC); // отказ ATA IDENTIFY у CD
+    bool signature = (in(0x177) & 1) && in(0x174) == 0x14 && in(0x175) == 0xEB;
+    out(0x176, 0xB0);
+    bool slave = in(0x177) == 0x50 && in(0x174) == 0 && in(0x175) == 0;
+    out(0x176, 0xA0);
+    Check(signature && slave && in(0x174) == 0x14 && in(0x175) == 0xEB,
+        "IDE: ATAPI signature/error isolated from shared HDD after SRST");
+
+    // Задаём LBA до выбора устройства, как это делают старые драйверы.
+    out(0x172, 1); out(0x173, 0); out(0x174, 0); out(0x175, 0);
+    out(0x176, 0xF0); out(0x177, 0x20);
+    out(0x176, 0xA0); // нельзя переключить устройство до завершения DRQ
+    bool selected = (in(0x176) & 0x10) != 0;
+    uint16_t last = 0;
+    for (int i = 0; i < 256; ++i) last = (uint16_t)m->IoRead(0x170, 2);
+    Check(m->SharedAttached() && selected && last == 0xAA55 && in(0x177) == 0x50,
+        "IDE: shared FAT partition readable behind CD master, DRQ cannot be redirected");
+    out(0x176, 0xA0); out(0x174, 0); out(0x175, 8); out(0x177, 0xA0);
+    for (uint16_t word : { 0x28, 0, 0, 0, 1, 0 }) m->IoWrite(0x170, word, 2);
+    bool cdOk = (in(0x177) & 8) != 0;
+    for (int i = 0; i < 1024; ++i) cdOk &= m->IoRead(0x170, 2) == 0x6363;
+    Check(cdOk && in(0x177) == 0x50, "IDE: read ISO after shared HDD without remounting");
+
+    // Два IDE-диска и семь SCSI. Читаем с последнего через настоящий INT 13h.
+    X86Emitter e(0x7C00);
+    e.Bytes({ 0xBA, 0x88, 0, 0xB4, 0x42 });
+    e.Byte(0xBE); e.Abs16("dap");
+    e.Bytes({ 0xCD, 0x13, 0xF4 });
+    e.Label("dap");
+    e.Bytes({ 0x10, 0, 16, 0, 0, 0x30, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 });
+    e.Finish();
+    LoadReal(*m, e);
+    uint32_t reads = m->scsiDisks[6].reads;
+    RunSteps(*m);
+    Check(m->ram[0x475] == 9 && !m->cpu.Flag(PcCpu::FlagCF) && m->ram[0x3000] == 0xA6 &&
+        m->ram[0x4FFF] == 0xA6 && m->scsiDisks[6].reads == reads + 1,
+        "INT13: drive 88h (SCSI ID6) reads sixteen sectors in one operation");
+
+    out(0x176, 0xB0);
+    out(0x177, 0xA1); // отказ у HDD, ожидаем ABRT после восстановления
+    out(0x176, 0xA0);
+    bool ok = m->SaveState(snapshot, error) && m->SaveState(snapshot, error);
+    out(0x376, 6); out(0x376, 2);
+    ok = ok && m->LoadState(snapshot, error);
+    out(0x176, 0xB0);
+    Check(ok && m->hdd[1].IsOpen() && (in(0x177) & 1) && in(0x171) == 4 &&
+        fs::exists(dir / "snapshot" / "disk8.img") && fs::exists(dir / "shared" / "sample.txt"),
+        "snapshot: repeat SCSI save, keep shared folder and restore slave status");
+    if (!ok) std::printf("  legacy snapshot: %s\n", error.c_str());
+    if (ok)
+    {
+        // Исходный v8 заканчивался перед тегом ATA2 и двумя 10-байтными наборами регистров.
+        auto state = dir / "snapshot" / "state.bin";
+        fs::resize_file(state, fs::file_size(state) - 24);
+        m->ConnectShared(true);
+        ok = m->LoadState(snapshot, error);
+        out(0x176, 0xB0);
+        Check(ok && !m->sharedOnPrimary && in(0x177) == 0x50, "snapshot: v8 without ATA extension uses secondary slave");
+    }
+    m.reset();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 int RunPcTests()
 {
     // тесты проверяют эмулятор; гипервизор — только если попросили (DIMOBOX_TEST_HV=1)
@@ -6559,6 +8196,10 @@ int RunPcTests()
     // тесты сверяют английские тексты экранов
     Lang::Override(0);
 
+    Check(RunPcUsbPassthroughTests() == 0, "USB: passthrough descriptors, control and bulk transactions");
+    TestDialup();
+    TestLegacyMachine();
+    TestLegacyStorage();
     TestRealBasics();
     TestBios();
     TestDisks();
@@ -6569,14 +8210,18 @@ int RunPcTests()
     TestCore();
     TestBoot();
     TestBootFallthrough();
+    TestUsbDisk();
     TestWin9xLogoFix();
     TestSetupMouse();
     TestSharedFolder();
     TestVesaWide();
+    TestLargeFramebuffer();
     TestRtl8139();
     TestSecondNic();
     TestE1000();
     TestHda();
+    TestUsb();
+    TestUsbTouch();
     TestIdeDma();
     TestFast32();
     TestJitSelfModifying();
@@ -6590,6 +8235,9 @@ int RunPcTests()
     TestDevices();
     TestVirtioGpu();
     TestVmsvga();
+    TestFloppyChange();
+    TestDimoboxGpu();
+    TestDimoboxGpu3d();
     TestLongMode();
     TestLongMode2();
 

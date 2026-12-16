@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 #include "Lang.h"
@@ -181,6 +182,7 @@ namespace
         { "Screenshot (screenshotN.bmp in the machine folder)", "Снимок экрана (screenshotN.bmp в папке машины)",
             "Знімок екрана (screenshotN.bmp у теці машини)" },
         { "Full screen (Ctrl+Alt+F)", "Во весь экран (Ctrl+Alt+F)", "На весь екран (Ctrl+Alt+F)" },
+        { "CRT scanlines (Ctrl+Alt+C)", "Строки CRT (Ctrl+Alt+C)", "Рядки CRT (Ctrl+Alt+C)" },
         { "None", "Нет", "Немає" },
         { "1366 x 768 (16:9)", "1366 x 768 (16:9)", "1366 x 768 (16:9)" },
         { "IDE primary master", "IDE первичный ведущий", "IDE первинний ведучий" },
@@ -215,6 +217,7 @@ namespace
         { "virtio-gpu (Linux: any resolution; 3D later)", "virtio-gpu (Linux: любое разрешение)", "virtio-gpu (Linux: будь-яка роздільна здатність)" },
         { "VMware SVGA II (Windows 95/98: driver on Guest Additions CD; Linux)", "VMware SVGA II (Windows 95/98: драйвер на диске дополнений; Linux)", "VMware SVGA II (Windows 95/98: драйвер на диску доповнень; Linux)" },
         { "VMware SVGA 3D (Windows Vista/7/8/10: run DimoboxTools from the Guest Additions CD; Direct3D 9 games on Windows 7)", "VMware SVGA 3D (Windows Vista/7/8/10: DimoboxTools с диска дополнений; игры Direct3D 9 на Windows 7)", "VMware SVGA 3D (Windows Vista/7/8/10: DimoboxTools з диска доповнень; ігри Direct3D 9 на Windows 7)" },
+        { "Dimobox GPU (own video card, early version: 2D; guest driver later)", "Dimobox GPU (своя видеокарта, ранняя версия: 2D; драйвер гостя позже)", "Dimobox GPU (власна відеокарта, рання версія: 2D; драйвер гостя пізніше)" },
         { "3dfx Voodoo (3D for Windows 95/98 games)", "3dfx Voodoo (3D для игр Windows 95/98)", "3dfx Voodoo (3D для ігор Windows 95/98)" },
         { "Dimobox Core File Manager resolution (32-bit color):", "Разрешение Диспетчера файлов Dimobox Core (32 бита):", "Роздільна здатність Диспетчера файлів Dimobox Core (32 біти):" },
         { "Dimobox Core console text mode:", "Текстовый режим консоли Dimobox Core:", "Текстовий режим консолі Dimobox Core:" },
@@ -348,6 +351,7 @@ namespace
         { "Photos", "Фото", "Фото" },
         { "Sound card: AC'97 (Windows XP - built-in driver, Windows 98, Linux)", "Звуковая карта: AC'97 (Windows XP — драйвер встроен, Windows 98, Linux)", "Звукова карта: AC'97 (Windows XP — драйвер вбудований, Windows 98, Linux)" },
         { "Screen resolution", "Разрешение экрана", "Роздільна здатність" },
+        { "Interface scale (DPI)", "Масштаб интерфейса (DPI)", "Масштаб інтерфейсу (DPI)" },
         { "Screen resolution...", "Разрешение экрана...", "Роздільна здатність..." },
         { "Accent color", "Цвет оформления", "Колір оформлення" },
         { "Mouse speed", "Скорость мыши", "Швидкість миші" },
@@ -387,6 +391,29 @@ namespace
     {
 #include "LangExtra.inc"
     };
+
+    // строки на всех 10 языках сразу (добавлены 14.11.2026: менеджер, оболочка, BIOS); порядок как в Table
+    const Entry More[] =
+    {
+#include "LangMore.inc"
+    };
+
+    const std::map<std::string, const Entry*>& MoreIndex()
+    {
+        static std::map<std::string, const Entry*> index = []
+        {
+            std::map<std::string, const Entry*> m;
+
+            for (const Entry& e : More)
+            {
+                m.emplace(e.text[0], &e);
+            }
+
+            return m;
+        }();
+
+        return index;
+    }
 
     int current = -1;
 
@@ -503,6 +530,14 @@ namespace
             for (const ExtraEntry& e : Extra)
             {
                 v.push_back({ e.text[7], e.text[0] });
+            }
+
+            for (const Entry& e : More)
+            {
+                if (e.text[9])
+                {
+                    v.push_back({ e.text[9], e.text[0] });
+                }
             }
 
             std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first.size() > b.first.size(); });
@@ -667,7 +702,101 @@ namespace Lang
             }
         }
 
+        auto more = MoreIndex().find(english);
+
+        if (more != MoreIndex().end() && more->second->text[lang])
+        {
+            return more->second->text[lang];
+        }
+
         return english;
+    }
+
+    // строка из частей: «Move » + имя файла + «?» — переводятся известное начало и известный конец
+    std::string TrText(const std::string& text)
+    {
+        if (Current() == 0 || text.empty())
+        {
+            return text;
+        }
+
+        const char* whole = Tr(text.c_str());
+
+        if (whole != text.c_str())
+        {
+            return whole;
+        }
+
+        static std::mutex lock;
+        static std::unordered_map<std::string, std::string> cache;
+        static std::vector<std::string> heads, tails;
+
+        std::lock_guard<std::mutex> guard(lock);
+
+        if (heads.empty())
+        {
+            auto add = [](const std::string& key)
+            {
+                if (key.size() >= 3 && (key.back() == ' ' || key.back() == ':'))
+                {
+                    heads.push_back(key);
+                }
+
+                if (key.size() >= 3 && (key[0] == ' ' || key[0] == ',' || key[0] == '?' || key[0] == ':'))
+                {
+                    tails.push_back(key);
+                }
+            };
+
+            for (auto& e : Index()) add(e.first);
+            for (auto& e : ExtraIndex()) add(e.first);
+            for (auto& e : MoreIndex()) add(e.first);
+
+            heads.push_back("\x01");
+        }
+
+        auto hit = cache.find(text);
+
+        if (hit != cache.end())
+        {
+            return hit->second;
+        }
+
+        size_t headLen = 0, tailLen = 0;
+
+        for (const std::string& h : heads)
+        {
+            if (h.size() > headLen && h.size() < text.size() && text.compare(0, h.size(), h) == 0)
+            {
+                headLen = h.size();
+            }
+        }
+
+        for (const std::string& t : tails)
+        {
+            if (t.size() > tailLen && t.size() + headLen < text.size() && text.compare(text.size() - t.size(), t.size(), t) == 0)
+            {
+                tailLen = t.size();
+            }
+        }
+
+        std::string result = text;
+
+        if (headLen || tailLen)
+        {
+            std::string head = text.substr(0, headLen), tail = text.substr(text.size() - tailLen);
+            std::string middle = text.substr(headLen, text.size() - headLen - tailLen);
+
+            result = (headLen ? std::string(Tr(head.c_str())) : "") + middle + (tailLen ? std::string(Tr(tail.c_str())) : "");
+        }
+
+        if (cache.size() > 4000)
+        {
+            cache.clear();
+        }
+
+        cache.emplace(text, result);
+        return result;
     }
 
     const wchar_t* TrW(const wchar_t* english)
@@ -783,10 +912,125 @@ namespace Lang
             {
             case 0x2014: case 0x2013: out += '-'; break;        // тире
             case 0x2192: out += (char)0x1A; break;              // ->
+            // кавычки и знаки, которых нет в шрифте с кириллицей (там на их месте буквы)
+            case 0xAB: case 0xBB: case 0x201C: case 0x201D: case 0x201E: out += '"'; break;
+            case 0x2018: case 0x2019: out += '\''; break;
+            case 0x2026: out += "..."; break;
+            case 0x2116: out += 'N'; break;                     // №
+            case 0xD7: out += 'x'; break;                       // ×
+            case 0x2022: case 0xB7: out += (char)0x07; break;   // •
+            case 0xA0: out += ' '; break;
+            case 0xB0: out += (char)0xF8; break;                // °
             default: out += '?'; break;
             }
         }
 
         return out;
+    }
+}
+
+
+namespace Lang
+{
+    // самопроверка: каждая строка таблицы на каждом языке переводится в коды экранного шрифта без «?»
+    int CheckScreenText(std::string* report)
+    {
+        int saved = Current();
+        int bad = 0;
+
+        for (int lang = 0; lang < Count; lang++)
+        {
+            Override(lang);
+
+            // основная и дополнительная таблицы
+            std::vector<const Entry*> all;
+
+            for (const Entry& e : Table) all.push_back(&e);
+            for (const Entry& e : More)
+            {
+                // значки в самом ключе (▶ ●) — строки только менеджера, не для шрифта ядра
+                const char* key = e.text[0];
+
+                if (std::none_of(key, key + std::strlen(key), [](char c) { return (unsigned char)c >= 0x80; }))
+                {
+                    all.push_back(&e);
+                }
+            }
+
+            for (const Entry* pe : all)
+            {
+                const Entry& e = *pe;
+                const char* text = e.text[lang];
+
+                if (!text)
+                {
+                    continue;
+                }
+
+                // китайский переводится на экран целиком (английским текстом): проверить строку
+                if (lang == 9)
+                {
+                    std::string screen = ToScreen(text);
+
+                    // на экране — английский текст: сравнить с его «?»
+                    const char* english = e.text[0];
+
+                    if (std::count(screen.begin(), screen.end(), '?') > std::count(english, english + std::strlen(english), '?'))
+                    {
+                        bad++;
+
+                        if (report && report->size() < 4000)
+                        {
+                            *report += std::string("zh: ") + screen + "; ";
+                        }
+                    }
+
+                    continue;
+                }
+
+                // по одной букве: какие знаки шрифт не покажет
+                std::wstring w = Wide(text);
+
+                for (wchar_t c : w)
+                {
+                    if (c < 0x80 || c == L'?')
+                    {
+                        continue;
+                    }
+
+                    // одна буква обратно в UTF-8
+                    std::string one;
+
+                    if (c < 0x800)
+                    {
+                        one += (char)(0xC0 | (c >> 6));
+                    }
+                    else
+                    {
+                        one += (char)(0xE0 | (c >> 12));
+                        one += (char)(0x80 | ((c >> 6) & 0x3F));
+                    }
+
+                    one += (char)(0x80 | (c & 0x3F));
+
+                    std::string screen = ToScreen(one);
+
+                    if (screen.find('?') != std::string::npos)
+                    {
+                        bad++;
+
+                        if (report && report->size() < 4000)
+                        {
+                            char hex[16];
+                            std::snprintf(hex, sizeof(hex), "U+%04X", (unsigned)c);
+                            *report += std::string(Codes[lang]) + " " + hex + "; ";
+                        }
+                    }
+                }
+            }
+        }
+
+        Override(saved);
+        return bad;
     }
 }

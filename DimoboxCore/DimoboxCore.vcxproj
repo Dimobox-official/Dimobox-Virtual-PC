@@ -69,10 +69,7 @@
   <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
-  <PropertyGroup Label="UserMacros">
-    <DimoboxSdlInclude Condition="'$(DimoboxSdlInclude)'==''">C:\vcpkg\installed\x64-windows\include</DimoboxSdlInclude>
-    <DimoboxSdlLib Condition="'$(DimoboxSdlLib)'==''">C:\vcpkg\installed\x64-windows\lib</DimoboxSdlLib>
-  </PropertyGroup>
+  <PropertyGroup Label="UserMacros" />
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -81,12 +78,12 @@
       <PreprocessorDefinitions>WIN32;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(DimoboxSdlInclude)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\vcpkg\installed\x64-windows\include</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>$(DimoboxSdlLib)</AdditionalLibraryDirectories>
+      <AdditionalLibraryDirectories>C:\vcpkg\installed\x64-windows\lib</AdditionalLibraryDirectories>
     </Link>
     <Manifest>
       <EnableSegmentHeap>true</EnableSegmentHeap>
@@ -102,19 +99,19 @@
       <PreprocessorDefinitions>WIN32;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(DimoboxSdlInclude)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\vcpkg\installed\x64-windows\include</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>$(DimoboxSdlLib)</AdditionalLibraryDirectories>
+      <AdditionalLibraryDirectories>C:\vcpkg\installed\x64-windows\lib</AdditionalLibraryDirectories>
     </Link>
     <Manifest>
       <EnableSegmentHeap>true</EnableSegmentHeap>
     </Manifest>
   </ItemDefinitionGroup>
   <!-- 3D virtio-gpu (virglrenderer + libepoxy, собраны clang из NDK под ABI MSVC: third_party\lib\win64) -->
-  <ItemDefinitionGroup Condition="'$(Platform)'=='x64' And Exists('$(ProjectDir)..\third_party\lib\win64\virgl.lib') And Exists('$(ProjectDir)..\third_party\lib\win64\epoxy.lib')">
+  <ItemDefinitionGroup Condition="'$(Platform)'=='x64'">
     <Link>
       <AdditionalDependencies>$(ProjectDir)..\third_party\lib\win64\virgl.lib;$(ProjectDir)..\third_party\lib\win64\epoxy.lib;opengl32.lib;gdi32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
@@ -127,13 +124,13 @@
       <PreprocessorDefinitions>_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(DimoboxSdlInclude)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\vcpkg\installed\x64-windows\include</AdditionalIncludeDirectories>
       <CompileAs>CompileAsCpp</CompileAs>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>$(DimoboxSdlLib)</AdditionalLibraryDirectories>
+      <AdditionalLibraryDirectories>C:\vcpkg\installed\x64-windows\lib</AdditionalLibraryDirectories>
     </Link>
     <Manifest>
       <EnableSegmentHeap>true</EnableSegmentHeap>
@@ -149,22 +146,17 @@
       <PreprocessorDefinitions>NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(DimoboxSdlInclude)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>C:\vcpkg\installed\x64-windows\include</AdditionalIncludeDirectories>
       <CompileAs>CompileAsCpp</CompileAs>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalLibraryDirectories>$(DimoboxSdlLib)</AdditionalLibraryDirectories>
+      <AdditionalLibraryDirectories>C:\vcpkg\installed\x64-windows\lib</AdditionalLibraryDirectories>
     </Link>
     <Manifest>
       <EnableSegmentHeap>true</EnableSegmentHeap>
     </Manifest>
-  </ItemDefinitionGroup>
-  <ItemDefinitionGroup Condition="'$(Platform)'=='x64' And Exists('$(DimoboxSdlLib)\SDL2.lib')">
-    <Link>
-      <AdditionalDependencies>SDL2.lib;%(AdditionalDependencies)</AdditionalDependencies>
-    </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="BootLoader.cpp" />
@@ -295,6 +287,7 @@
       <DebugInformationFormat Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">ProgramDatabase</DebugInformationFormat>
       <SupportJustMyCode Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">false</SupportJustMyCode>
     </ClCompile>
+    <ClCompile Include="PcSmp.cpp" />
     <ClCompile Include="PcDisk.cpp" />
     <ClCompile Include="PcDiskFormats.cpp" />
     <ClCompile Include="PcAta.cpp">
@@ -309,6 +302,64 @@
     <ClCompile Include="DiskImage.cpp" />
     <ClCompile Include="PcVolume.cpp" />
     <ClCompile Include="PcShell.cpp" />
+    <ClCompile Include="PcDesktopWasm.cpp" />
+    <ClCompile Include="..\third_party\wasm3\source\m3_bind.c"><PreprocessorDefinitions>d_m3VerboseErrorMessages=0;%(PreprocessorDefinitions)</PreprocessorDefinitions><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader><LanguageStandard_C>stdc17</LanguageStandard_C></ClCompile>
+    <ClCompile Include="..\third_party\wasm3\source\m3_code.c"><PreprocessorDefinitions>d_m3VerboseErrorMessages=0;%(PreprocessorDefinitions)</PreprocessorDefinitions><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader><LanguageStandard_C>stdc17</LanguageStandard_C></ClCompile>
+    <ClCompile Include="..\third_party\wasm3\source\m3_compile.c"><PreprocessorDefinitions>d_m3VerboseErrorMessages=0;%(PreprocessorDefinitions)</PreprocessorDefinitions><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader><LanguageStandard_C>stdc17</LanguageStandard_C></ClCompile>
+    <ClCompile Include="..\third_party\wasm3\source\m3_core.c"><PreprocessorDefinitions>d_m3VerboseErrorMessages=0;%(PreprocessorDefinitions)</PreprocessorDefinitions><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader><LanguageStandard_C>stdc17</LanguageStandard_C></ClCompile>
+    <ClCompile Include="..\third_party\wasm3\source\m3_deterministic.c"><PreprocessorDefinitions>d_m3VerboseErrorMessages=0;%(PreprocessorDefinitions)</PreprocessorDefinitions><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader><LanguageStandard_C>stdc17</LanguageStandard_C></ClCompile>
+    <ClCompile Include="..\third_party\wasm3\source\m3_env.c"><PreprocessorDefinitions>d_m3VerboseErrorMessages=0;%(PreprocessorDefinitions)</PreprocessorDefinitions><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader><LanguageStandard_C>stdc17</LanguageStandard_C></ClCompile>
+    <ClCompile Include="..\third_party\wasm3\source\m3_exec.c"><PreprocessorDefinitions>d_m3VerboseErrorMessages=0;%(PreprocessorDefinitions)</PreprocessorDefinitions><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader><LanguageStandard_C>stdc17</LanguageStandard_C></ClCompile>
+    <ClCompile Include="..\third_party\wasm3\source\m3_function.c"><PreprocessorDefinitions>d_m3VerboseErrorMessages=0;%(PreprocessorDefinitions)</PreprocessorDefinitions><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader><LanguageStandard_C>stdc17</LanguageStandard_C></ClCompile>
+    <ClCompile Include="..\third_party\wasm3\source\m3_info.c"><PreprocessorDefinitions>d_m3VerboseErrorMessages=0;%(PreprocessorDefinitions)</PreprocessorDefinitions><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader><LanguageStandard_C>stdc17</LanguageStandard_C></ClCompile>
+    <ClCompile Include="..\third_party\wasm3\source\m3_module.c"><PreprocessorDefinitions>d_m3VerboseErrorMessages=0;%(PreprocessorDefinitions)</PreprocessorDefinitions><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader><LanguageStandard_C>stdc17</LanguageStandard_C></ClCompile>
+    <ClCompile Include="..\third_party\wasm3\source\m3_parse.c"><PreprocessorDefinitions>d_m3VerboseErrorMessages=0;%(PreprocessorDefinitions)</PreprocessorDefinitions><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader><LanguageStandard_C>stdc17</LanguageStandard_C></ClCompile>
+    <ClCompile Include="..\third_party\wasm3\source\m3_snapshot.c"><PreprocessorDefinitions>d_m3VerboseErrorMessages=0;%(PreprocessorDefinitions)</PreprocessorDefinitions><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader><LanguageStandard_C>stdc17</LanguageStandard_C></ClCompile>
+    <ClCompile Include="..\third_party\wasm3\source\m3_validate.c"><PreprocessorDefinitions>d_m3VerboseErrorMessages=0;%(PreprocessorDefinitions)</PreprocessorDefinitions><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader><LanguageStandard_C>stdc17</LanguageStandard_C></ClCompile>
+    <ClCompile Include="..\third_party\wasm3\source\m3_xxh64.c"><PreprocessorDefinitions>d_m3VerboseErrorMessages=0;%(PreprocessorDefinitions)</PreprocessorDefinitions><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader><LanguageStandard_C>stdc17</LanguageStandard_C></ClCompile>
+    <ClCompile Include="PcDesktopGpu.cpp" />
+    <ClCompile Include="PcDesktopApp.cpp" />
+    <ClCompile Include="DesktopAppTest.cpp" />
+    <ClCompile Include="MachineSettingsTest.cpp" />
+    <ClCompile Include="PcGuiExternal.cpp" />
+    <ClCompile Include="PcGuiStore.cpp" />
+    <ClCompile Include="PcGuiIcons.cpp" />
+    <ClCompile Include="PcGuiInstalled.cpp" />
+    <ClCompile Include="PcCoreImport.cpp" />
+    <ClCompile Include="PcDownload.cpp" />
+    <ClCompile Include="PcAppCatalog.cpp" />
+    <ClCompile Include="..\third_party\lua\src\lapi.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\lauxlib.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\lbaselib.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\lcode.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\lcorolib.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\lctype.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\ldblib.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\ldebug.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\ldo.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\ldump.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\lfunc.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\lgc.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\linit.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\liolib.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\llex.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\lmathlib.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\lmem.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\loadlib.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\lobject.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\lopcodes.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\loslib.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\lparser.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\lstate.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\lstring.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\lstrlib.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\ltable.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\ltablib.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\ltm.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\lundump.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\lutf8lib.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\lvm.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\third_party\lua\src\lzio.c"><CompileAs>CompileAsC</CompileAs><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="PcGui.cpp" />
     <ClCompile Include="PcGuiApps2.cpp" />
     <ClCompile Include="PcGuiApps.cpp" />
@@ -327,29 +378,40 @@
     <ClCompile Include="PcCirrus.cpp" />
     <ClCompile Include="PcVoodoo.cpp" />
     <ClCompile Include="PcVirtioGpu.cpp" />
+    <ClCompile Include="PcDimoboxGpu.cpp" />
     <ClCompile Include="PcVmsvga.cpp" />
     <ClCompile Include="PcSvga3d.cpp" />
     <ClCompile Include="PcSvga3dDraw.cpp" />
     <ClCompile Include="PcSvga3dGl.cpp">
-      <PreprocessorDefinitions Condition="'$(Platform)'=='x64' And Exists('$(ProjectDir)..\third_party\lib\win64\virgl.lib') And Exists('$(ProjectDir)..\third_party\lib\win64\epoxy.lib')">DIMOBOX_VIRGL=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories Condition="'$(Platform)'=='x64' And Exists('$(ProjectDir)..\third_party\lib\win64\virgl.lib') And Exists('$(ProjectDir)..\third_party\lib\win64\epoxy.lib')">$(ProjectDir)..\third_party\src\libepoxy-1.5.10\include;$(ProjectDir)..\third_party\gen\inc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions Condition="'$(Platform)'=='x64'">DIMOBOX_VIRGL=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories Condition="'$(Platform)'=='x64'">$(ProjectDir)..\third_party\src\libepoxy-1.5.10\include;$(ProjectDir)..\third_party\gen\inc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <ClCompile Include="PcSm3.cpp" />
     <ClCompile Include="PcVirgl.cpp">
-      <PreprocessorDefinitions Condition="'$(Platform)'=='x64' And Exists('$(ProjectDir)..\third_party\lib\win64\virgl.lib') And Exists('$(ProjectDir)..\third_party\lib\win64\epoxy.lib')">DIMOBOX_VIRGL=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories Condition="'$(Platform)'=='x64' And Exists('$(ProjectDir)..\third_party\lib\win64\virgl.lib') And Exists('$(ProjectDir)..\third_party\lib\win64\epoxy.lib')">$(ProjectDir)..\third_party\src\virglrenderer-1.1.0\src;$(ProjectDir)..\third_party\gen\virgl;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions Condition="'$(Platform)'=='x64'">DIMOBOX_VIRGL=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories Condition="'$(Platform)'=='x64'">$(ProjectDir)..\third_party\src\virglrenderer-1.1.0\src;$(ProjectDir)..\third_party\gen\virgl;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <ClCompile Include="PcHyper.cpp" />
     <ClCompile Include="PcFuzz64.cpp" />
     <ClCompile Include="PcHttp.cpp" />
     <ClCompile Include="PcNet.cpp" />
+    <ClCompile Include="PcModem.cpp" />
+    <ClCompile Include="PcUsbPassthroughTest.cpp" />
+    <ClCompile Include="PcPpp.cpp" />
+    <ClCompile Include="PcNetworkConfig.cpp" />
+    <ClCompile Include="PcTap.cpp" />
+    <ClCompile Include="PcScsi.cpp" />
     <ClCompile Include="PcSb16.cpp" />
     <ClCompile Include="PcHda.cpp" />
+    <ClCompile Include="PcUsb.cpp" />
+    <ClCompile Include="PcUsbDisk.cpp" />
     <ClCompile Include="PcAhci.cpp" />
     <ClCompile Include="PcChipset.cpp" />
     <ClCompile Include="PcProfile.cpp" />
     <ClCompile Include="PcBootLogo.cpp" />
     <ClCompile Include="PcGuiFont.cpp" />
+    <ClCompile Include="PcGuiText.cpp" />
+    <ClCompile Include="PcGuiTextWin.cpp" />
     <ClCompile Include="PcBiosScreens.cpp" />
     <ClCompile Include="PcHostControl.cpp" />
     <ClCompile Include="PcFont.cpp" />
@@ -436,6 +498,8 @@
     <ClInclude Include="X86Emitter.h" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="..\..\hello.asm" />
+    <None Include="DimoboxOS.dmb" />
     <None Include="hello.asm" />
     <None Include="counter.asm" />
     <None Include="math.asm" />

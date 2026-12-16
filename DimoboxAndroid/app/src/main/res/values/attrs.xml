@@ -10,4 +10,10 @@
     <attr name="dbAccent" format="color" />
     <attr name="dbOnAccent" format="color" />
     <attr name="dbAccent2" format="color" />
+    <!-- скругления: карточки, мелкие плашки, кнопки (у Windows 95 — прямые углы) -->
+    <attr name="dbOnHeader" format="color" />
+    <attr name="dbOnHeaderDim" format="color" />
+    <attr name="dbRadius" format="dimension" />
+    <attr name="dbRadiusSmall" format="dimension" />
+    <attr name="dbBtnRadius" format="dimension" />
 </resources>

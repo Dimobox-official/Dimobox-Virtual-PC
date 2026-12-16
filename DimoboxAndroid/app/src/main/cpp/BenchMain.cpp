@@ -5,6 +5,7 @@
 #include "PcJitTest.h"
 #include "PcFrontend.h"
 #include "VmConfig.h"
+#include "SurfaceTest.h"
 
 #include <atomic>
 #include <chrono>
@@ -20,6 +21,9 @@
 #include <ucontext.h>
 #include <map>
 #include <vector>
+
+// TurnipProbe.cpp (--zink): загрузить Turnip и включить Zink через окружение процесса
+extern "C" void DimoboxZinkEnable(const char*, const char*, const char*, const char*, const char*, const char*, char*, int);
 
 // --profile: раз в 0,5 мс процессорного времени запомнить адрес команды (SIGPROF); в конце — смещения от начала
 // программы (имена — на ПК через llvm-addr2line)
@@ -92,11 +96,73 @@ namespace
     }
 }
 
+bool PcNatSelfTest();
+
 extern std::string gDimoboxDns;
+
+// Time the synchronous BLIT_GUEST path, including the ring doorbell. The
+// guest CPU, 3D rendering, host compositor and vsync are outside this test.
+static int TestGpuBlit()
+{
+    using G = PcDimoboxGpu;
+    using Clock = std::chrono::steady_clock;
+    PcConfig cfg;
+    cfg.vga = "dimobox";
+    cfg.ramMb = 64;
+    cfg.vramMb = 64;
+    cfg.postDelayMs = 0;
+    auto m = std::make_unique<PcMachine>(cfg);
+    m->PowerOn();
+    m->SetA20(true);
+    auto& gpu = m->dgpu;
+    const uint16_t port = gpu.ioBase;
+    auto set = [&](uint32_t r, uint32_t v) { gpu.Write(port, r, 4); gpu.Write(port + 4, v, 4); };
+    auto get = [&](uint32_t r) { gpu.Write(port, r, 4); return gpu.Read(port + 4, 4); };
+    constexpr uint32_t ring = 0x20000, src = 0x200000, ringSize = 4096;
+    struct Mode { uint32_t width, height, pad, repeats; };
+    for (Mode mode : {Mode{1280,720,0,24}, Mode{3392,2400,0,6}, Mode{3392,2400,64,6}})
+    {
+        const uint32_t row = mode.width * 4, pitch = row + mode.pad;
+        if (src + size_t(pitch) * mode.height > m->ramSize ||
+            size_t(row) * mode.height > m->vram.size()) return 1;
+        set(G::RegWidth, mode.width);
+        set(G::RegHeight, mode.height);
+        set(G::RegBpp, 32);
+        set(G::RegEnable, 1);
+        set(G::RegRingLo, ring);
+        set(G::RegRingHi, 0);
+        set(G::RegRingSize, ringSize);
+        if (!gpu.On() || get(G::RegPitch) != row || get(G::RegHeight) != mode.height) return 2;
+        for (uint32_t y = 0; y < mode.height; ++y)
+            for (uint32_t x = 0; x < pitch; ++x)
+                m->ram[src + y*pitch + x] = uint8_t(x*23 + y*17 + (x >> 7));
+        uint32_t tail = 0;
+        auto blit = [&]() {
+            const uint32_t cmd[] = {(8u << 16) | G::CmdBlitGuest, src, 0, pitch, 0, 0, mode.width, mode.height};
+            ++m->ram[src];
+            std::memcpy(m->ram + ring + tail, cmd, sizeof(cmd));
+            tail = (tail + sizeof(cmd)) % ringSize;
+            gpu.Write(port + 8, tail, 4);
+        };
+        blit();
+        blit();
+        const auto start = Clock::now();
+        for (uint32_t i = 0; i < mode.repeats; ++i) blit();
+        const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+        if (get(G::RegError) || get(G::RegRingHead) != tail) return 3;
+        for (uint32_t y = 0; y < mode.height; ++y)
+            if (std::memcmp(m->vram.data() + y*row, m->ram + src + y*pitch, row)) return 4;
+        std::printf("BLIT,%u,%u,%u,%u,%.6f,OK\n",
+            mode.width, mode.height, mode.pad, mode.repeats, ms / mode.repeats);
+    }
+    return 0;
+}
 
 int main(int argc, char** argv)
 {
-    // dimocli --test-inet [сайт]: интернет через NAT, как у гостя (DNS 10.0.2.3 + HTTP)
+    if (argc == 2 && !std::strcmp(argv[1], "--test-gpu-blit")) return TestGpuBlit();
+    if (argc == 2 && !std::strcmp(argv[1], "--test-gpu-surfaces")) return TestGpuSurfaces();
+    // dimocli --test-inet [сайт]: интернет через NAT, как у гостя (ping, DNS 10.0.2.3, HTTP)
     if (argc > 1 && !std::strcmp(argv[1], "--test-inet"))
     {
         if (const char* dns = std::getenv("DIMOBOX_DNS"))
@@ -113,10 +179,27 @@ int main(int argc, char** argv)
         return PcVoodooSelfTest(argc > 2 ? argv[2] : ".") == 0 ? 0 : 1;
     }
 
+    // dimocli --test-nat: TCP гостя через NAT к серверу на телефоне
+    if (argc > 1 && !std::strcmp(argv[1], "--test-devices"))
+    {
+        extern bool PcPppSelfTest();
+        bool ppp = PcPppSelfTest();
+        std::puts(ppp ? "PPP: OK" : "PPP: FAIL");
+        const int errors = RunPcUsbPassthroughTests();
+        return ppp && !errors ? 0 : 1;
+    }
+    if (argc > 1 && !std::strcmp(argv[1], "--test-nat"))
+    {
+        extern bool PcNetworkSettingsTest();
+        bool ok = PcNatSelfTest() && PcNetworkSettingsTest();
+        std::puts(ok ? "nat: ok" : "nat: FAIL");
+        return ok ? 0 : 1;
+    }
+
     // dimocli --jit-test [N]: JIT ARM64 против интерпретатора
     if (argc > 1 && !std::strcmp(argv[1], "--jit-test"))
     {
-        { int n = argc > 2 ? std::atoi(argv[2]) : 3000; int f = PcJitRandomTest(n, true); f += PcJit64RandomTest(n, true); return f == 0 ? 0 : 1; }
+        { int n = argc > 2 ? std::atoi(argv[2]) : 3000; int f = PcJitRandomTest(n, true); f += PcJit64RandomTest(n, true); f += PcJit16RandomTest(n, true); f += PcJitCompatRandomTest(n, true); return f == 0 ? 0 : 1; }
     }
 
     if (argc < 3)
@@ -149,12 +232,16 @@ int main(int argc, char** argv)
     pc.audio = false;
     pc.vramMb = vm.vramMb;
     pc.bootOrder = vm.bootOrder;
+    pc.scsi = vm.scsi; pc.scsiImages = vm.scsiImages; pc.scsiCd = vm.scsiCd;
+    pc.isaOnly = vm.isaOnly;
     pc.sataMode = vm.sataMode;
     pc.showLogo = false;
     pc.postDelayMs = 0;
     pc.cpuSse = vm.sse;
     pc.jit = vm.jit;
+    pc.cpus = (int)vm.cpus;
     pc.turbo = vm.turbo;
+    pc.fastMode = vm.fastMode;
     pc.ac97 = vm.ac97;
     pc.acpi = vm.acpi;
     pc.cpu64 = vm.x64;
@@ -162,19 +249,44 @@ int main(int argc, char** argv)
     pc.sound = vm.sound;
     pc.voodoo = vm.voodoo;
     pc.hda = vm.hda;
+    pc.usb = vm.usb;
+    pc.touch = vm.touch;
+    bool measureSb16 = false;
+    pc.modem = vm.modem;
     pc.network = false;
     pc.vmFolder = dir;
 
     for (int i = 3; i < argc; i++)
     {
+        if (!std::strcmp(argv[i], "--sb16-meter")) measureSb16 = true;
         if (!std::strcmp(argv[i], "--nojit")) pc.jit = false;
         if (!std::strcmp(argv[i], "--jit")) pc.jit = true;
-        if (!std::strcmp(argv[i], "--net")) pc.network = vm.network;     // сеть, как в приложении (NAT)
+        // --zink папка: Turnip + Zink из папки (драйвер, хуки adrenotools, libEGL_dimobox/libGLESv2_dimobox)
+        if (!std::strcmp(argv[i], "--zink") && i + 1 < argc)
+        {
+#ifdef DIMOBOX_ADRENOTOOLS
+            std::string zd = argv[i + 1];
+            while (!zd.empty() && zd.back() == '/') zd.pop_back();
+            char err[512];
+            DimoboxZinkEnable(zd.c_str(), zd.c_str(), "libvulkan_freedreno.so", zd.c_str(),
+                (zd + "/libEGL_dimobox.so").c_str(), (zd + "/libGLESv2_dimobox.so").c_str(), err, sizeof(err));
+            std::printf("zink: %s\n", err[0] ? err : "Turnip + Zink enabled");
+#else
+            std::printf("zink: only arm64 builds\n");
+#endif
+        }
+        if (!std::strcmp(argv[i], "--net"))
+        {
+            pc.network = vm.network;
+            pc.networkMode = vm.networkMode;
+            pc.dnsServer = vm.dnsServer;
+        }
         if (!std::strcmp(argv[i], "--shared") && i + 1 < argc) pc.sharedFolder = argv[i + 1];   // общая папка (диск D:)
     }
 
     bool profile = false;
     bool shots = false;
+    bool lumShot = false;
 
     // --trace: журнал ядра (исключения #UD с байтами команды и т. п.) в trace.txt папки ВМ
     for (int i = 3; i < argc; i++)
@@ -229,6 +341,7 @@ int main(int argc, char** argv)
     }
 
     PcMachine m(pc);
+    m.dgpu.svga3d.measureFrames = true;
     if (shots) m.resetHook = OnGuestReset;
 
     // --load папка: начать со снимка состояния (повторяемый замер с одного места игры);
@@ -296,6 +409,35 @@ int main(int argc, char** argv)
 
     // кадры гостя в секунду: каждые 4 мс хэш видимой картинки графического режима (VBE/Cirrus) — сменился ли кадр
     std::atomic<int> guestFrames{ 0 };
+    // --sb16-meter drains the same guest mixer as Android, without opening a
+    // playback or recording device. Report energy only, never retain audio.
+    std::thread audioMeter;
+    if (measureSb16 && pc.sound)
+    {
+        audioMeter = std::thread([&]
+        {
+            unsigned long long total = 0, nonSilent = 0;
+            int peak = 0;
+            auto next = std::chrono::steady_clock::now();
+            while (running)
+            {
+                short samples[480]{};
+                m.sb16.Mix(samples, 480, 48000);
+                for (short sample : samples)
+                {
+                    int amplitude = sample < 0 ? -int(sample) : int(sample);
+                    if (amplitude > peak) peak = amplitude;
+                    nonSilent += amplitude > 0;
+                    ++total;
+                }
+                next += std::chrono::milliseconds(10);
+                auto now = std::chrono::steady_clock::now();
+                if (now > next) next = now;
+                std::this_thread::sleep_until(next);
+            }
+            std::printf("SB16 mixer: %llu of %llu samples nonzero, peak %d\n", nonSilent, total, peak);
+        });
+    }
     std::thread fpsThread([&]
     {
         uint64_t last = 0;
@@ -391,6 +533,10 @@ int main(int argc, char** argv)
         m.PressKeys(codes.data(), (int)codes.size());
     };
 
+    int probeAt = 0;
+    for (int i = 3; i + 1 < argc; ++i)
+        if (!std::strcmp(argv[i], "--win-r-at")) probeAt = std::atoi(argv[i + 1]);
+
     for (int s = 1; s <= seconds; s++)
     {
         std::this_thread::sleep_for(std::chrono::seconds(1));
@@ -458,6 +604,66 @@ int main(int argc, char** argv)
             double cpuNow = ru.ru_utime.tv_sec + ru.ru_utime.tv_usec / 1e6 + ru.ru_stime.tv_sec + ru.ru_stime.tv_usec / 1e6;
             std::printf("cpu %3.0f%% ", (cpuNow - prevCpu) * 100);
             prevCpu = cpuNow;
+
+            // SMP: прерывания за секунду у каждого процессора — частые векторы
+            if (m.cpuCount > 1)
+            {
+                static uint32_t prevIrq[2][256] = {};
+
+                for (int c = 0; c < 2; c++)
+                {
+                    std::printf("irq%d", c);
+                    int shown = 0;
+
+                    for (int v = 0; v < 256; v++)
+                    {
+                        uint32_t d = m.cpus[c]->irqCount[v] - prevIrq[c][v];
+                        prevIrq[c][v] = m.cpus[c]->irqCount[v];
+
+                        if (d && shown++ < 6) std::printf(" %02X:%u", v, d);
+                    }
+
+                    std::printf(" | ");
+                }
+
+                static uint64_t prevL[2][4] = {};
+
+                for (int c = 0; c < 2; c++)
+                {
+                    const PcCpu& x = *m.cpus[c];
+                    std::printf("lock%d %llu/%llu/%llu msg %llu | ", c, (unsigned long long)(x.smpLockOps - prevL[c][0]), (unsigned long long)(x.smpLockSlow - prevL[c][1]),
+                        (unsigned long long)(x.smpLockRetry - prevL[c][2]), (unsigned long long)(x.smpMsgs - prevL[c][3]));
+                    prevL[c][0] = x.smpLockOps; prevL[c][1] = x.smpLockSlow; prevL[c][2] = x.smpLockRetry; prevL[c][3] = x.smpMsgs;
+                }
+            }
+
+            // второй процессор гостя: миллионов команд за секунду, ждёт ли SIPI, стоит ли на HLT
+            if (m.cpuCount > 1 && m.cpus[1])
+            {
+                static uint64_t prevAp = 0;
+                const PcCpu& ap = *m.cpus[1];
+
+                std::printf("ap %.0f M%s%s %04X:%08X%08X if%d ", (ap.instructions - prevAp) / 1e6, ap.waitSipi ? " sipi" : "", ap.halted ? " hlt" : "",
+                    ap.seg[PcCpu::CS].sel, ap.ripHigh, ap.eip, (ap.eflags & PcCpu::FlagIF) ? 1 : 0);
+                prevAp = ap.instructions;
+            }
+
+            // SMP: отладка — раз в 10 с состояние каждого процессора и его LAPIC (DIMOBOX_SMPDBG=1)
+            static const bool smpDbg = std::getenv("DIMOBOX_SMPDBG") != nullptr;
+
+            if (smpDbg && m.cpuCount > 1 && s % 10 == 0)
+            {
+                std::printf("\n");
+
+                for (int c = 0; c < m.cpuCount; c++)
+                {
+                    PcCpu& x = *m.cpus[c];
+                    std::printf("  dbg cpu%d %04X:%08X%08X%s%s if%d rax %llX rcx %llX rdx %llX rbx %llX rsi %llX rdi %llX | %s\n", c, x.seg[PcCpu::CS].sel, x.ripHigh, x.eip,
+                        x.waitSipi ? " sipi" : "", x.halted ? " hlt" : "", (x.eflags & PcCpu::FlagIF) ? 1 : 0,
+                        (unsigned long long)x.g[0], (unsigned long long)x.g[1], (unsigned long long)x.g[2], (unsigned long long)x.g[3],
+                        (unsigned long long)x.g[6], (unsigned long long)x.g[7], x.lapic->Debug().c_str());
+                }
+            }
         }
 
         static uint64_t previousVoodooSwaps = 0;
@@ -468,6 +674,27 @@ int main(int argc, char** argv)
         std::printf("%3d s  %7.1f MIPS  cs:eip %04X:%08X  cr0 %08X  jit %.0f%%  fps %d  voodoo %llu  mode %ux%u\n", s, mips, m.cpu.seg[PcCpu::CS].sel, m.cpu.eip, m.cpu.cr0,
             m.cpu.instructions ? 100.0 * (double)m.cpu.jitInstructions / (double)m.cpu.instructions : 0.0, guestFrames.exchange(0),
             (unsigned long long)voodooSwaps, m.vga.vbe.enabled ? m.vga.vbe.width : 0u, m.vga.vbe.enabled ? m.vga.vbe.height : 0u);
+
+        // Dimobox GPU: 3D за секунду (рисования/кадры), раз в 10 с — полное состояние карты
+        if (m.dgpu.enabled)
+        {
+            static uint64_t prevDraws = 0, prevPresents = 0;
+            uint64_t draws = m.dgpu.svga3d.draws, presents = m.dgpu.svga3d.presents;
+
+            if (draws != prevDraws || presents != prevPresents)
+            {
+                std::printf("      dgpu 3d draws %llu presents %llu (total %llu/%llu)\n", (unsigned long long)(draws - prevDraws),
+                    (unsigned long long)(presents - prevPresents), (unsigned long long)draws, (unsigned long long)presents);
+            }
+
+            prevDraws = draws;
+            prevPresents = presents;
+
+            if (s % 10 == 0)
+            {
+                std::printf("      %s\n", m.dgpu.Status().c_str());
+            }
+        }
 
         // порты и страницы MMIO за секунду: при входе в простой печатаются и данные секунды перед ним
         {
@@ -503,6 +730,13 @@ int main(int argc, char** argv)
             std::printf("      idle: if %d | lapic %s | ioapic 14 %016llX 15 %016llX | ata0 %s | ata1 %s\n", (m.cpu.eflags & PcCpu::FlagIF) ? 1 : 0,
                 m.lapic.Debug().c_str(), (unsigned long long)m.ioapic.redir[14], (unsigned long long)m.ioapic.redir[15],
                 m.ata.Debug().c_str(), m.ata2.Debug().c_str());
+            if (m.cpuCount > 1)
+            {
+                const PcCpu& c1 = *m.cpus[1];
+                std::printf("      idle: ap if %d hlt %d sipi %d smp %d | lapic1 %s\n", (c1.eflags & PcCpu::FlagIF) ? 1 : 0, c1.halted ? 1 : 0,
+                    c1.waitSipi ? 1 : 0, c1.smpAny.load() ? 1 : 0, m.lapics[1]->Debug().c_str());
+            }
+
             std::printf("      idle: hpet %s | ioapic 0 %016llX 2 %016llX 8 %016llX\n", m.hpet.Debug().c_str(),
                 (unsigned long long)m.ioapic.redir[0], (unsigned long long)m.ioapic.redir[2], (unsigned long long)m.ioapic.redir[8]);
         }
@@ -696,6 +930,29 @@ int main(int argc, char** argv)
                     sg.valid ? 1 : 0, sg.readable ? 1 : 0, sg.writable ? 1 : 0, sg.big ? 1 : 0);
             }
 
+            // остальные процессоры: RIP и 64 байта кода с него (отладка, читается без блокировки)
+            for (int ci = 1; ci < m.cpuCount; ci++)
+            {
+                PcCpu& oc = *m.cpus[ci];
+                uint64_t orip = oc.Rip();
+                std::printf("\n      cpu%d rip %016llX:", ci, (unsigned long long)orip);
+
+                try
+                {
+                    uint64_t ph = (oc.efer & PcCpu::EferLma) ? oc.Translate64(orip, false, false) : (uint64_t)(oc.seg[PcCpu::CS].base + oc.eip);
+
+                    for (int k = (ph & 0xFFF) >= 32 ? -32 : 0; k < 64; k++)
+                    {
+                        if (k == 0) std::printf(" |");
+                        std::printf(" %02X", ph + k < m.ramSize ? m.ram[ph + k] : 0);
+                    }
+                }
+                catch (...)
+                {
+                    std::printf(" (не отображён)");
+                }
+            }
+
             std::printf("\n      rax %llX rcx %llX rdx %llX rbx %llX rsp %llX rsi %llX rdi %llX fl %X\n",
                 (unsigned long long)m.cpu.g[0], (unsigned long long)m.cpu.g[1], (unsigned long long)m.cpu.g[2], (unsigned long long)m.cpu.g[3],
                 (unsigned long long)m.cpu.g[4], (unsigned long long)m.cpu.g[6], (unsigned long long)m.cpu.g[7], m.cpu.eflags);
@@ -775,17 +1032,27 @@ int main(int argc, char** argv)
                 }
 
                 lastLum = lum;
+                lumShot = true;     // кадр скачка яркости — в lum_N.bmp (видно, что на экране)
             }
         }
 
-        if (shots && s % 10 == 0)
+        const bool probeShot = probeAt > 0 && s >= probeAt && s <= probeAt + 5;
+        if (shots && (s % 10 == 0 || lumShot || probeShot))
         {
             static std::vector<uint32_t> px((size_t)PcMaxFrameWidth * PcMaxFrameHeight);
             int w = 640, h = 480;
             RenderPcScreen(m, px.data(), w, h, true);
 
             char shotName[32];
-            std::snprintf(shotName, sizeof(shotName), s % 30 == 0 ? "shot_%d.bmp" : "screen.bmp", s);
+            std::snprintf(shotName, sizeof(shotName), lumShot ? "lum_%d.bmp" : s % 30 == 0 ? "shot_%d.bmp" : "screen.bmp", s);
+            lumShot = false;
+            if (probeShot)
+            {
+                std::snprintf(shotName, sizeof(shotName), "probe_%d.bmp", s);
+                const auto elapsed = Clock::now().time_since_epoch() - Clock::duration(bootStart.load());
+                std::printf("      probe %s at %lld ms since vm thread start\n", shotName,
+                    (long long)std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
+            }
 
             if (FILE* f = std::fopen(shotName, "wb"))
             {
@@ -801,16 +1068,96 @@ int main(int argc, char** argv)
                 std::fwrite(px.data(), 4, (size_t)w * h, f);
                 std::fclose(f);
             }
+            if (probeAt == s)
+            {
+                // Open the guest Run dialog only. Do not execute anything.
+                const uint8_t keys[]{ 0xE0, 0x5B, 0x13, 0x93, 0xE0, 0xDB };
+                m.PressKeys(keys, sizeof(keys));
+            }
         }
     }
 
     running = false;
     worker.join();
     fpsThread.join();
+    if (audioMeter.joinable()) audioMeter.join();
+
+    if (m.dgpu.enabled && m.dgpu.svga3d.presents)
+    {
+        const auto& gpu = m.dgpu.svga3d;
+        std::printf("dgpu time (ms): commands %.2f, draw %.2f, readback %.2f, dma %.2f\n",
+            gpu.nsCommand / 1e6, gpu.nsDraw / 1e6, gpu.nsSync / 1e6, gpu.nsDma / 1e6);
+        std::printf("dgpu output: %llu presents, %llu readbacks\n",
+            (unsigned long long)gpu.presents, (unsigned long long)gpu.syncs);
+    }
+
+    const auto& frameStats = m.dgpu.svga3d;
+    if (frameStats.frameIntervals)
+    {
+        const uint64_t p99Rank = frameStats.frameIntervals - frameStats.frameIntervals / 100;
+        uint64_t seen = 0;
+        size_t p99 = 0;
+        for (; p99 + 1 < frameStats.frameMs.size(); ++p99)
+        {
+            seen += frameStats.frameMs[p99];
+            if (seen >= p99Rank)
+            {
+                break;
+            }
+        }
+        const double missed = 100.0 * frameStats.framesOverBudget / frameStats.frameIntervals;
+        std::printf("dgpu frame intervals after warmup: p99 %zu ms%s, >16.67 ms %.1f%% (%llu/%llu)\n",
+            p99, p99 + 1 == frameStats.frameMs.size() ? "+" : "", missed,
+            (unsigned long long)frameStats.framesOverBudget, (unsigned long long)frameStats.frameIntervals);
+    }
 
     std::printf("average %.1f MIPS\n", sum / (seconds > 0 ? seconds : 1));
+    {
+        extern std::atomic<uint64_t> gZeroLoopDropped, gZeroLoopWritten;
+        std::printf("zero loop: %llu pages dropped, %llu written\n", (unsigned long long)gZeroLoopDropped.load(), (unsigned long long)gZeroLoopWritten.load());
+    }
     PcDisk::PrintIoStats();
     PcJitPrintStepStats();
+
+    // SMP: страницы кода, где стоят процессоры, -> rip0.bin / rip1.bin (адрес страницы в выводе)
+    for (int i = 0; i < m.cpuCount; i++)
+    {
+        PcCpu& c = *m.cpus[i];
+        uint64_t rip = ((uint64_t)c.ripHigh << 32) | c.eip;
+
+        try
+        {
+            uint64_t ph = c.Translate64(rip & ~0xFFFull, false, false);
+
+            if (ph + 4096 <= m.ramSize)
+            {
+                char name[32];
+                std::snprintf(name, sizeof(name), "rip%d.bin", i);
+                FILE* f = std::fopen(name, "wb");
+                if (f) { std::fwrite(m.ram + ph, 1, 4096, f); std::fclose(f); }
+
+                // соседние страницы (цикл может идти через границу) -> ripNp.bin / ripNn.bin
+                for (int k = -1; k <= 1; k += 2)
+                {
+                    try
+                    {
+                        uint64_t q = c.Translate64((rip & ~0xFFFull) + (int64_t)k * 4096, false, false);
+                        std::snprintf(name, sizeof(name), "rip%d%c.bin", i, k < 0 ? 'p' : 'n');
+                        FILE* g = q + 4096 <= m.ramSize ? std::fopen(name, "wb") : nullptr;
+                        if (g) { std::fwrite(m.ram + q, 1, 4096, g); std::fclose(g); }
+                    }
+                    catch (...)
+                    {
+                    }
+                }
+                std::printf("cpu%d rip %016llX rsp %016llX rax %016llX rcx %016llX rdx %016llX -> %s\n", i, (unsigned long long)rip,
+                    (unsigned long long)c.g[PcCpu::ESP], (unsigned long long)c.g[0], (unsigned long long)c.g[1], (unsigned long long)c.g[2], name);
+            }
+        }
+        catch (...)
+        {
+        }
+    }
 
     // самая частая страница интерпретатора -> hotpage.bin (разбор дизассемблером на ПК)
     {

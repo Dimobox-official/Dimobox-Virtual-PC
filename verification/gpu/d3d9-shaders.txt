@@ -1,0 +1,2 @@
+3- and 5-tap alpha filter tests passed
+D3D9 shader tests passed
