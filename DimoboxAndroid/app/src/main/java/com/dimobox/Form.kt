@@ -157,7 +157,11 @@ class Form(private val ctx: Context, private var root: LinearLayout) {
     }
 
     // ползунок по списку значений; label(value) — подпись
-    fun slider(values: List<Int>, current: Int, label: (Int) -> String): () -> Int {
+    class Choice(private val read: () -> Int, val select: (Int) -> Unit) : () -> Int {
+        override fun invoke() = read()
+    }
+
+    fun slider(values: List<Int>, current: Int, label: (Int) -> String): Choice {
         val title = TextView(ctx).apply {
             setTextColor(ctx.attrColor(R.attr.dbText))
             setPadding(0, px(10), 0, 0)
@@ -174,11 +178,13 @@ class Form(private val ctx: Context, private var root: LinearLayout) {
         slider.addOnChangeListener { _, v, _ -> title.text = label(values[v.toInt()]) }
         body.addView(title)
         body.addView(slider)
-        return { values[slider.value.toInt()] }
+        return Choice({ values[slider.value.toInt()] }) { value ->
+            slider.value = values.indexOf(value).also { require(it >= 0) }.toFloat()
+        }
     }
 
     // выпадающий список: возвращает номер выбранного пункта
-    fun dropdown(label: String, items: List<String>, selected: Int): () -> Int {
+    fun dropdown(label: String, items: List<String>, selected: Int): Choice {
         val layout = TextInputLayout(ctx, null, com.google.android.material.R.attr.textInputOutlinedExposedDropdownMenuStyle).apply {
             this.hint = label
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = px(10) }
@@ -192,7 +198,10 @@ class Form(private val ctx: Context, private var root: LinearLayout) {
         }
         layout.addView(view)
         body.addView(layout)
-        return { chosen }
+        return Choice({ chosen }) { index ->
+            view.setText(items[index], false)
+            chosen = index
+        }
     }
 
     fun chips(items: List<Pair<String, String>>, selected: String, onPick: (String) -> Unit): ChipGroup {

@@ -582,6 +582,28 @@ namespace
             LoadReal(*m, e);
             RunSteps(*m);
             Check(std::memcmp(m->ram + 0x900, hdd.data() + 5 * 512, 512) == 0, "ata: PIO read sector");
+            Check(m->bootHleStats.pioBytes == 0, "ata: HLE off by default");
+            m->config.bootHle = true;
+            m->PowerOn();
+            LoadReal(*m, e);
+            std::memset(m->ram + 0x900, 0x77, 512);
+            const auto before = m->ioCount[0x1F0];
+            RunSteps(*m);
+            Check(m->bootHleStats.pioBytes == 508 && m->ioCount[0x1F0] - before == 256 &&
+                m->cpu.Reg16(PcCpu::EDI) == 0xB00 && !m->cpu.Reg16(PcCpu::ECX) &&
+                !(m->IoRead(0x1F7, 1) & 8) &&
+                !std::memcmp(m->ram + 0x900, hdd.data() + 5 * 512, 512), "ata: HLE INSW data, port count, DRQ, DI and CX");
+            // Same sector read with 32-bit operands and a page boundary inside the transfer.
+            e.code.resize(e.code.size() - 13);
+            e.Bytes({ 0xBA, 0xF0, 0x01, 0xBF, 0x80, 0x1F, 0xB9, 0x80, 0x00, 0xFC, 0x66, 0xF3, 0x6D, 0xF4 });
+            LoadReal(*m, e);
+            const auto prev = m->bootHleStats.pioBytes;
+            RunSteps(*m);
+            Check(m->bootHleStats.pioBytes - prev == 500 && m->cpu.Reg16(PcCpu::EDI) == 0x2180 &&
+                !m->cpu.Reg16(PcCpu::ECX) && !(m->IoRead(0x1F7, 1) & 8) &&
+                !std::memcmp(m->ram + 0x1F80, hdd.data() + 5 * 512, 512), "ata: HLE INSD crossing a page");
+            m->config.bootHle = false;
+            m->PowerOn();
         }
 
         {
@@ -648,6 +670,14 @@ namespace
             e.Byte(0xBF); e.Dword(0x50001);
             e.Byte(0xB9); e.Dword(31);
             e.Bytes({ 0xF3, 0xA4 });                             // rep movsb с наложением
+            e.Byte(0xBE); e.Dword(0x51FC0);
+            e.Byte(0xBF); e.Dword(0x51FCC);
+            e.Byte(0xB9); e.Dword(1500);
+            e.Bytes({ 0xF3, 0xA5 });
+            e.Byte(0xBE); e.Dword(0x54100);
+            e.Byte(0xBF); e.Dword(0x54103);
+            e.Byte(0xB9); e.Dword(119);
+            e.Bytes({ 0xF3, 0xA5 });
             e.Byte(0xBF); e.Dword(0x60FFE);
             e.Byte(0xB8); e.Dword(0xBEEF);
             e.Byte(0xB9); e.Dword(5);
@@ -664,6 +694,10 @@ namespace
             }
 
             ms->ram[0x50000] = 0x5A;
+            for (int i = 0; i < 12; ++i) ms->ram[0x51FC0 + i] = uint8_t(i + 1);
+            uint8_t expected[480]{};
+            for (int i = 0; i < 480; ++i) ms->ram[0x54100 + i] = expected[i] = uint8_t(i * 5 + 2);
+            for (int i = 0; i < 119; ++i) std::memmove(expected + i * 4 + 3, expected + i * 4, 4);
             RunSteps(*ms);
 
             uint32_t esi, edi;
@@ -680,6 +714,10 @@ namespace
             Check(std::memcmp(ms->ram + 0x41002, ms->ram + 0x30004, 0x2FC0) == 0 && esi == 0x32FC4 && edi == 0x43FC2 &&
                 ms->ram[0x43FC2] == 0, "pm: rep movsd across pages");
             Check(same && ms->ram[0x50020] == 0, "pm: rep movsb overlap replicates byte");
+            bool pattern = true;
+            for (int i = 0; i < 6012; ++i) pattern &= ms->ram[0x51FC0 + i] == i % 12 + 1;
+            Check(pattern && !ms->ram[0x51FC0 + 6012], "pm: rep movsd repeating 12 bytes across pages");
+            Check(!std::memcmp(expected, ms->ram + 0x54100, sizeof(expected)), "pm: rep movsd partial overlap");
             Check(ms->ram[0x60FFE] == 0xEF && ms->ram[0x60FFF] == 0xBE && ms->ram[0x61007] == 0xBE && ms->ram[0x61008] == 0 &&
                 ms->cpu.r[PcCpu::ECX] == 0, "pm: rep stosw");
         }
@@ -4833,6 +4871,10 @@ int RunPcHeadless(const PcConfig& config, const std::string& dir)
             const auto serial = m->SerialLog();
             if (!serial.empty()) std::fprintf(f, "COM1:\n%s\n", serial.c_str());
             std::fprintf(f, "vbe %d mode %X %dx%dx%d pitch %u start %X lfb %X\n", (int)v.vbe.enabled, v.vbe.mode, v.vbe.width, v.vbe.height, v.vbe.bpp, v.vbe.pitch, v.vbe.start, m->lfb);
+            const auto& boot = m->bootHleStats;
+            std::fprintf(f, "bootHle=%d instructions=%llu copy=%llu fill=%llu scan=%llu pio=%llu\n",
+                int(m->BootHleActive()), (unsigned long long)c.instructions, (unsigned long long)boot.copyBytes,
+                (unsigned long long)boot.fillBytes, (unsigned long long)boot.scanBytes, (unsigned long long)boot.pioBytes);
 
             // JIT: за всё время — запуски, переводы, сбросы страниц, страницы «только интерпретатор»
             {
@@ -8045,6 +8087,36 @@ static void TestLegacyMachine()
     short silence[4] = {};
     m->sb16.Mix(silence, 4, 44100);
     Check(m->IoRead(0x225, 1) == 0 && !silence[0], "ISA SB16: DSP reset discards pending IRQ and queued PCM");
+
+    // Exercise both DMA controllers through the same guest ports as an ISA
+    // driver. Check the actual mixer output, including the end of the block.
+    mixer(0x81, 0x22);
+    for (bool wide : {false, true})
+    {
+        auto write = [&](int port, int value) { m->IoWrite((uint16_t)port, (uint8_t)value, 1); };
+        write(wide ? 0xD8 : 0x0C, 0);
+        write(wide ? 0x8B : 0x83, 2);
+        write(wide ? 0xC4 : 2, 0); write(wide ? 0xC4 : 2, 0);
+        write(wide ? 0xC6 : 3, 3); write(wide ? 0xC6 : 3, 0);
+        write(wide ? 0xD6 : 0x0B, 0x49);
+        write(wide ? 0xD4 : 0x0A, 1);
+        const uint8_t sample8[] = {192, 64, 128, 224};
+        const int16_t sample16[] = {16384, -16384, 0, 24576};
+        if (wide) std::memcpy(m->ram + 0x20000, sample16, sizeof(sample16));
+        else std::memcpy(m->ram + 0x20000, sample8, sizeof(sample8));
+        write(0x22C, 0x41); write(0x22C, 0xAC); write(0x22C, 0x44);
+        write(0x22C, wide ? 0xB0 : 0xC0); write(0x22C, wide ? 0x10 : 0);
+        write(0x22C, 3); write(0x22C, 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        m->sb16.Update();
+        short audio[1025] = {};
+        m->sb16.Mix(audio, wide ? 1025 : 8, 44100);
+        write(0x224, 0x82);
+        Check(audio[0] > 10000 && audio[1] == -audio[0] && audio[2] == 0 && audio[3] > audio[0] &&
+            audio[4] == 0 && audio[1024] == 0 && m->IoRead(0x225, 1) == (wide ? 2u : 1u),
+            wide ? "ISA SB16: signed PCM via DMA5 and IRQ" : "ISA SB16: unsigned PCM via DMA1 and IRQ");
+        m->IoRead(wide ? 0x22F : 0x22E, 1);
+    }
 
     VmConfig saved, restored;
     saved.isaOnly = true; saved.scsi = true; saved.scsiImages[6] = "disk6.img"; saved.scsiCd[3] = true;

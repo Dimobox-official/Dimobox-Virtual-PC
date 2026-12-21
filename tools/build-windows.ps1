@@ -42,7 +42,7 @@ try {
         try {
             & $dialogTest 2>&1 | Tee-Object -FilePath 'manager.log'
             if ($LASTEXITCODE) { throw "Manager dialog tests failed with exit code $LASTEXITCODE" }
-            foreach ($suite in 'pc', 'machine-settings', 'network-settings', 'fuzz64', 'jit-random') {
+            foreach ($suite in 'pc', 'boot-hle', 'write-aliases', 'jit-startup', 'machine-settings', 'network-settings', 'fuzz64', 'jit-random') {
                 & $exe "--test-$suite" 2>&1 | Tee-Object -FilePath "$suite.log"
                 if ($LASTEXITCODE) { throw "$suite failed with exit code $LASTEXITCODE" }
             }

@@ -372,7 +372,13 @@ public:
     uint32_t cr2High = 0;
 
     // выборка байта по 64-битному RIP
-    uint8_t Fetch64();
+    __forceinline uint8_t Fetch64()
+    {
+        const uint64_t ip = Rip();
+        if ((ip & ~0xFFFull) != fetchLin64) return FetchSlow64(ip);
+        SetRip(ip + 1);
+        return fetchHost64[ip & 4095];
+    }
 
     bool LongMode() const { return (efer & EferLma) != 0; }
 
@@ -733,6 +739,7 @@ public:
 private:
 
     PcMachine& m;
+    bool BootString64(uint8_t code, int bytes, uint8_t repeat);
 
 
     // ---- TLB ----
@@ -1375,6 +1382,7 @@ private:
 
     // страница кода в кэш выборки 64-битного режима (без сдвига RIP); сбой — исключение
     void FillFetch64(uint64_t rip);
+    uint8_t FetchSlow64(uint64_t rip);
 
     uint32_t FastModRM(const uint8_t* p, ModRM& mr);
 
@@ -1513,6 +1521,47 @@ private:
 
     void IoOut(uint16_t port, uint32_t v, int bytes);
 
+
+    // Keep this out of the region accessed with fixed offsets by the ARM JIT.
+    // Only non-global fills set bits. INVLPG and replacement may leave stale
+    // bits, so the flush always checks the current slot before clearing it.
+    uint64_t nonGlobalTlb64[Tlb64Size / 64] = {};
+    void DropNonGlobal64(bool kernelOnly);
+
+    // Reverse index for cached writes. Keep the arrays after all fields used
+    // by native JIT code so the read/write table layouts remain unchanged.
+    // Node IDs 1..HostPages64 are long-mode slots, followed by legacy slots.
+    // The remaining IDs are list heads. Zero is the end of a chain.
+    static constexpr unsigned WriteSlots = HostPages64 + HostPages;
+    static constexpr unsigned WriteBuckets = 2048;
+    static_assert(WriteSlots + WriteBuckets < 65536);
+    uint16_t writeNext[1 + WriteSlots + WriteBuckets] = {};
+    uint16_t writePrev[1 + WriteSlots] = {};
+    static uint16_t WriteHead(const uint8_t* page)
+    {
+        const auto key = uintptr_t(page) >> 12;
+        return uint16_t(WriteSlots + 1 + ((key ^ (key >> 11)) & (WriteBuckets - 1)));
+    }
+    void UnlinkWrite(uint16_t node)
+    {
+        const uint16_t prev = writePrev[node];
+        if (!prev) return;
+        const uint16_t next = writeNext[node];
+        writeNext[prev] = next;
+        if (next) writePrev[next] = prev;
+        writePrev[node] = 0;
+    }
+    void IndexWrite(unsigned slot, const uint8_t* page)
+    {
+        const uint16_t node = uint16_t(slot + 1), head = WriteHead(page);
+        if (writePrev[node] == head) return;
+        UnlinkWrite(node);
+        const uint16_t old = writeNext[head];
+        writeNext[node] = old;
+        if (old) writePrev[old] = node;
+        writePrev[node] = head;
+        writeNext[head] = node;
+    }
 
     friend class PcCpuTestAccess;
     friend class PcHyper;

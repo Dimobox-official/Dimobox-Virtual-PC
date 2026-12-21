@@ -5,7 +5,7 @@
 - Gradle Wrapper 8.5: [Gradle source](https://github.com/gradle/gradle/tree/v8.5.0) and [checksums](https://gradle.org/release-checksums/).
 - The ASCII table in `DimoboxCore/Font8x8.h` comes from `font8x8_basic`, identified in the source as public domain.
 
-## 2.9.3 GPU Test
+## 2.9.7 Speed Test
 
 - [Lua](DimoboxAndroid/app/src/main/assets/licenses/lua.txt), [nlohmann/json](third_party/json/LICENSE), [PicoSHA2](third_party/picosha2/LICENSE) and [wasm3](third_party/wasm3/LICENSE).
 - The ARM64 build uses [libadrenotools](third_party/src/libadrenotools-master/LICENSE) and [liblinkernsbypass](third_party/src/libadrenotools-master/lib/linkernsbypass/LICENSE).

@@ -1339,6 +1339,13 @@ bool PcMachine::LoadState(const std::string& dir, std::string& error)
         return false;
     }
 
+    // Restoring an existing session is not a cold boot.
+    bootHleArmed = false;
+#if defined(__ANDROID__)
+    showBootHle.store(false, std::memory_order_relaxed);
+#endif
+    bootHleStats = {};
+
     // базы устройств из PCI, кэши процессора
     SyncPci();
 

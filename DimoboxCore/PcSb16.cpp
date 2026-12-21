@@ -894,9 +894,13 @@ void PcSb16::Update()
     int bytesPerSample = bits16 ? 2 : 1;
     int perFrame = bytesPerSample * (stereo ? 2 : 1);
 
-    std::vector<int16_t> out;
-
-    out.reserve((size_t)frames);
+    // Most timer slices are much shorter than 512 samples. Keep their
+    // intermediate PCM off the allocator, including during guest boot.
+    int16_t local[512];
+    std::vector<int16_t> overflow;
+    if (frames > 512) overflow.resize((size_t)frames);
+    int16_t* out = frames > 512 ? overflow.data() : local;
+    int produced = 0;
 
     for (int f = 0; f < frames && active; f++)
     {
@@ -924,7 +928,7 @@ void PcSb16::Update()
             sum += v;
         }
 
-        out.push_back((int16_t)(sum / (stereo ? 2 : 1)));
+        out[produced++] = (int16_t)(sum / (stereo ? 2 : 1));
 
         remaining -= std::min<uint32_t>(remaining, (uint32_t)perFrame);
 
@@ -946,7 +950,7 @@ void PcSb16::Update()
     std::lock_guard<std::mutex> guard(lock);
 
     pcmStreaming = active && autoInit;
-    pcm.insert(pcm.end(), out.begin(), out.end());
+    pcm.insert(pcm.end(), out, out + produced);
 
     // не больше 0,25 с в запасе: иначе звук отстаёт
     size_t limit = (size_t)pcmRate / 4 + 4096;
@@ -965,7 +969,12 @@ void PcSb16::Mix(short* samples, int count, int outRate)
         return;
     }
 
-    std::vector<int> mix((size_t)count, 0);
+    // No heap allocation for a normal Android audio callback.
+    int scratch[1024];
+    std::vector<int> large;
+    if (count > 1024) large.resize((size_t)count);
+    int* mix = count > 1024 ? large.data() : scratch;
+    if (count <= 1024) std::fill_n(mix, count, 0);
     std::lock_guard<std::mutex> guard(lock);
 
     // цифровой звук с пересчётом частоты
@@ -1014,7 +1023,7 @@ void PcSb16::Mix(short* samples, int count, int outRate)
         mix[(size_t)i] = (int)(mix[(size_t)i] * digital * 0.8);
     }
 
-    opl.Render(mix.data(), count, outRate);
+    opl.Render(mix, count, outRate);
 
     for (int i = 0; i < count; i++)
     {

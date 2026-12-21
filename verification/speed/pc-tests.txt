@@ -1,0 +1,44 @@
+[PASS] SCSI off initially disables disk controls
+USB passthrough model: 24 passed, 0 failed
+[PASS] ISA machine: PCI enumeration and bus master disabled
+[PASS] ISA machine: legacy devices selected
+[PASS] ISA SB16 DSP reset reply
+[PASS] ISA SCSI routed to ports: DMA6 / IRQ11 / ID7
+[PASS] ISA SB16: DMA6 reserved for AHA, allow DMA3/7 and IRQ7
+[PASS] ISA SB16: mixer reset preserves selected IRQ
+[PASS] ISA SB16: DSP reset discards pending IRQ and queued PCM
+[PASS] ISA SB16: unsigned PCM via DMA1 and IRQ
+[PASS] ISA SB16: signed PCM via DMA5 and IRQ
+[PASS] Win98: shared HDD on primary IDE slave, CD alone on secondary
+[PASS] IDE: ATAPI signature/error isolated from shared HDD after SRST
+[PASS] IDE: shared FAT partition readable behind CD master, DRQ cannot be redirected
+[PASS] IDE: read ISO after shared HDD without remounting
+[PASS] INT13: drive 88h (SCSI ID6) reads sixteen sectors in one operation
+[PASS] pm: rep movsd across pages
+[PASS] pm: rep movsb overlap replicates byte
+[PASS] pm: rep movsd repeating 12 bytes across pages
+[PASS] pm: rep movsd partial overlap
+[PASS] pm: rep stosw
+[PASS] pm: rep movsd RAM to VRAM across pages
+[PASS] pm: rep stosw and resumed stosb to VRAM
+[PASS] pm: rep stosb honors Cirrus address shift
+[PASS] ide: bus master DMA reads a sector through the PRD table (PIIX4 BAR4)
+PC tests: 268 passed, 0 failed
+PASS MOVSB forward alias propagates
+PASS MOVSB backward alias
+PASS reverse MOVSD partial overlap
+PASS forward MOVSQ partial overlap
+Boot HLE tests: 57 passed, 0 failed
+PASS write aliases, unrelated mappings and read cache
+PASS JIT page table, cross-page invalidation and 16000 aliases
+JIT memory run decoder: 10 passed
+Machine settings tests: 0 failed
+Network settings tests: 0 failed
+CPU fuzz 64: 116684 runs, 0 mismatches
+JIT random test: 3000 programs, 0 mismatches
+JIT 64 random test: 3000 programs, 0 mismatches
+JIT 16 random test: 3000 programs, 0 mismatches
+PASS reverse MOVSD partial overlap
+PASS forward MOVSQ partial overlap
+PASS 2000 invalidations compared with full scan
+JIT random test (compat mode): 3000 programs, 0 mismatches

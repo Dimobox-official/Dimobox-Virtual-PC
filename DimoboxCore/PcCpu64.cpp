@@ -2,6 +2,7 @@
 #include "PcMachine.h"
 #include "PcJitTest.h"
 
+#include <algorithm>
 #include <climits>
 #include <cstdlib>
 #include <cmath>
@@ -356,6 +357,8 @@ uint64_t PcCpu::Translate64(uint64_t lin, bool write, bool user)
     e.tag = page + 1;
     e.frame = phys & ~0xFFFull;
     e.perm = perm;
+    if (!(perm & 0x10))
+        nonGlobalTlb64[(page & (Tlb64Size - 1)) >> 6] |= 1ull << (page & 63);
 
     return phys;
 }
@@ -501,6 +504,7 @@ void PcCpu::Cache64(uint64_t lin, uint64_t phys, bool write)
         if (dirty64Count <= DirtyMax64) dirty64Count++;
 
         e.tag = Tag64(lin);
+        if (write) IndexWrite(index, host);
         e.host = (uint8_t*)((uintptr_t)host - (uintptr_t)(lin & ~0xFFFull));     // поправка (как в QEMU): хост = адрес + поправка
     }
 }
@@ -648,16 +652,8 @@ void PcCpu::FillFetch64(uint64_t rip)
 }
 
 
-uint8_t PcCpu::Fetch64()
+uint8_t PcCpu::FetchSlow64(uint64_t rip)
 {
-    uint64_t rip = Rip();
-
-    if ((rip & ~0xFFFull) == fetchLin64)
-    {
-        SetRip(rip + 1);
-        return fetchHost64[rip & 0xFFF];
-    }
-
     if (!Canonical(rip))
     {
         GP0();
@@ -973,6 +969,134 @@ void PcCpu::DecodeModRM64(ModRM& mr)
 // ============================================================
 // 64-битное исполнение
 // ============================================================
+
+// Run a single page-bounded portion of a repeated memory operation.
+// Only consume existing translations. A miss goes through the original
+// instruction for one element, preserving fault order and page A/D bits.
+bool PcCpu::BootString64(uint8_t code, int bytes, uint8_t repeat)
+{
+    const uint64_t di = g[EDI], si = g[ESI];
+    const unsigned kind = code & ~1u;
+    const bool copy = kind == 0xA4, fill = kind == 0xAA, compare = kind == 0xA6;
+    if (!copy && !fill && !compare && kind != 0xAE) return false;
+    const bool useSource = copy || compare;
+    const bool write = copy || fill;
+    if (!Canonical(di) || (useSource && !Canonical(si))) return false;
+
+    const bool backwards = (eflags & DF) != 0;
+    if (backwards && !write) return false;
+    auto available = [&](uint64_t address) -> size_t {
+        const size_t off = address & 4095;
+        if (off + bytes > 4096) return 0;
+        return backwards ? 1 + off / bytes : (4096 - off) / bytes;
+    };
+    size_t n = available(di);
+    if (useSource)
+    {
+        const size_t avail = available(si);
+        if (avail < n) n = avail;
+    }
+    if (g[ECX] < n) n = (size_t)g[ECX];
+    size_t len = n * bytes;
+    if (len < 32) return false;
+    const uint64_t retreat = backwards ? len - bytes : 0;
+    uint8_t* dst = Host64(write ? write64 : read64, di - retreat);
+    const uint8_t* src = useSource ? Host64(read64, si - retreat) : nullptr;
+    auto direct = [&](const uint8_t* p) {
+        if (!p) return false;
+        if (m.TotalRam() >= len && (uintptr_t)p - (uintptr_t)m.ram <= m.TotalRam() - len)
+            return true;
+        // Only a cached mapping of the plain linear framebuffer. Never bypass
+        // banked VGA, GPU commands, device registers or an active blitter.
+        if (!m.config.fastMode || !write || !m.vga.vbe.enabled || m.cirrus.enabled ||
+            m.vmsvga.enabled || m.virtioGpu.enabled || m.dgpu.enabled || m.voodoo.enabled)
+            return false;
+        const uintptr_t off = (uintptr_t)p - (uintptr_t)m.vram.data();
+        return m.vram.size() >= len && off <= m.vram.size() - len &&
+            m.DirectVram(m.lfb + (uint32_t(off) & ~4095u)) == p - (off & 4095);
+    };
+    if (!direct(dst) || (useSource && !direct(src))) return false;
+
+    if (copy)
+    {
+        // Overlap in the direction of travel propagates the initial pattern.
+        // A partial element still needs the exact scalar read/write order.
+        const uintptr_t gap = backwards ? uintptr_t(src) - uintptr_t(dst) : uintptr_t(dst) - uintptr_t(src);
+        if (gap && gap < len)
+        {
+            if (gap % bytes) return false;
+            size_t done = gap;
+            if (backwards) std::memcpy(dst + len - gap, src + len - gap, gap);
+            else std::memcpy(dst, src, gap);
+            while (done < len)
+            {
+                const size_t more = std::min(done, len - done);
+                if (backwards) std::memcpy(dst + len - done - more, dst + len - more, more);
+                else std::memcpy(dst + done, dst, more);
+                done += more;
+            }
+        }
+        else std::memmove(dst, src, len);
+        m.bootHleStats.copyBytes += len;
+    }
+    else if (fill)
+    {
+        const uint64_t pattern = g[EAX];
+        if (bytes == 1 || (pattern & Mask(bytes * 8)) == (0x0101010101010101ull * uint8_t(pattern) & Mask(bytes * 8)))
+            std::memset(dst, uint8_t(pattern), len);
+        else
+        {
+            std::memcpy(dst, &pattern, bytes);
+            for (size_t step = bytes; step < len; step *= 2)
+                std::memcpy(dst + step, dst, step < len - step ? step : len - step);
+        }
+        m.bootHleStats.fillBytes += len;
+    }
+    else
+    {
+        // Find the last element actually consumed, including the first one
+        // that terminates the repeat. Reconstruct flags once, at guest width.
+        uint64_t lhs = 0, rhs = 0;
+        if (compare && repeat == 0xF3 && !std::memcmp(src, dst, len))
+        {
+            // Equal operands always give the same SUB flags.
+        }
+        else if (!compare && repeat == 0xF2 && bytes == 1)
+        {
+            lhs = uint8_t(g[EAX]);
+            if (auto* hit = static_cast<uint8_t*>(std::memchr(dst, int(lhs), len)))
+                n = len = size_t(hit - dst) + 1;
+            rhs = dst[len - 1];
+        }
+        else
+        {
+            auto scan = [&](auto zero) {
+                using T = decltype(zero);
+                T a = T(g[EAX]), b = 0;
+                for (size_t i = 0; i < n; ++i)
+                {
+                    if (compare) std::memcpy(&a, src + i * sizeof(T), sizeof(T));
+                    std::memcpy(&b, dst + i * sizeof(T), sizeof(T));
+                    if ((a == b) != (repeat == 0xF3)) { n = i + 1; break; }
+                }
+                len = n * sizeof(T);
+                lhs = a;
+                rhs = b;
+            };
+            if (bytes == 1) scan(uint8_t{});
+            else if (bytes == 2) scan(uint16_t{});
+            else if (bytes == 4) scan(uint32_t{});
+            else scan(uint64_t{});
+        }
+        Alu64(7, bytes * 8, lhs, rhs, eflags);
+        m.bootHleStats.scanBytes += len;
+    }
+    const uint64_t delta = backwards ? 0ull - uint64_t(len) : uint64_t(len);
+    if (useSource) g[ESI] += delta;
+    g[EDI] += delta;
+    g[ECX] -= n;
+    return true;
+}
 
 void PcCpu::Execute64()
 {
@@ -1336,9 +1460,46 @@ void PcCpu::Execute64()
             return;
         }
 
+        const bool bulk = repeat && !a32 && !smp && !lockTx && !watchPhys &&
+            !(eflags & FlagTF) && segOverride < 0 &&
+            (m.BootHleActive() || (m.config.fastMode && m.cpuCount == 1 && !m.hv)) &&
+            (!(eflags & DF) || (code & 0xFE) == 0xA4 || (code & 0xFE) == 0xAA) &&
+            ((code & 0xFE) == 0xA4 || (code & 0xFE) == 0xAA ||
+             (code & 0xFE) == 0xA6 || (code & 0xFE) == 0xAE);
+        bool primed = false;
+        uint64_t retryAt = count();
         for (;;)
         {
             uint64_t si = g[ESI] & am, di = g[EDI] & am;
+
+            if (bulk && count() >= 4 && count() == retryAt)
+            {
+                if (BootString64(code, bytes, repeat))
+                {
+                    const bool comparing = (code & 0xFE) == 0xA6 || (code & 0xFE) == 0xAE;
+                    if (!count() || (comparing && ((repeat == 0xF3) != ((eflags & ZF) != 0)))) return;
+                    primed = false;
+                    retryAt = count();
+                    continue;
+                }
+                // Retry a cold translation after one normal access. A run
+                // that still cannot be batched stays scalar until a new page.
+                if (!primed) retryAt = count() - 1;
+                else
+                {
+                    auto toBoundary = [&](uint64_t addr) {
+                        return step < 0 ? (addr & 4095) / bytes + 1 : (4096 - (addr & 4095) + bytes - 1) / bytes;
+                    };
+                    uint64_t skip = toBoundary(di);
+                    if (code <= 0xA7)
+                    {
+                        const uint64_t source = toBoundary(si);
+                        if (source < skip) skip = source;
+                    }
+                    retryAt = skip < count() ? count() - skip : 0;
+                }
+                primed = !primed;
+            }
 
             switch (code)
             {

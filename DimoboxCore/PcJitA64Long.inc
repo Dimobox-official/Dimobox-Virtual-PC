@@ -292,71 +292,6 @@ namespace
             LookupExit(n, true, SigLong);
         }
     };
-
-    // операнд ModRM в 64-битном режиме
-    struct Op64
-    {
-        bool isReg = false;
-        int reg = 0;
-        int base = -1;
-        int index = -1;
-        int scale = 0;
-        int64_t disp = 0;
-        bool ripRel = false;
-    };
-
-    // разбор ModRM (+SIB, disp); возвращает длину; regField — поле reg (с REX.R)
-    uint32_t JitModRM64(const uint8_t* p, uint8_t rex, Op64& o, int& regField)
-    {
-        uint8_t m = p[0];
-        int mod = m >> 6, rm = m & 7;
-        uint32_t len = 1;
-
-        regField = ((m >> 3) & 7) | ((rex & 4) ? 8 : 0);
-
-        if (mod == 3)
-        {
-            o.isReg = true;
-            o.reg = rm | ((rex & 1) ? 8 : 0);
-            return len;
-        }
-
-        if (rm == 4)
-        {
-            uint8_t sib = p[len++];
-            int idx = ((sib >> 3) & 7) | ((rex & 2) ? 8 : 0);
-            int base = sib & 7;
-
-            o.scale = sib >> 6;
-            o.index = idx == 4 ? -1 : idx;
-
-            if (base == 5 && mod == 0)
-            {
-                int32_t d; std::memcpy(&d, p + len, 4); len += 4;
-                o.disp = d;
-            }
-            else
-            {
-                o.base = base | ((rex & 1) ? 8 : 0);
-            }
-        }
-        else if (rm == 5 && mod == 0)
-        {
-            int32_t d; std::memcpy(&d, p + len, 4); len += 4;
-            o.disp = d;
-            o.ripRel = true;
-            return len;
-        }
-        else
-        {
-            o.base = rm | ((rex & 1) ? 8 : 0);
-        }
-
-        if (mod == 1) { o.disp += (int8_t)p[len]; len += 1; }
-        else if (mod == 2) { int32_t d; std::memcpy(&d, p + len, 4); len += 4; o.disp += d; }
-
-        return len;
-    }
 }
 
 
@@ -2361,137 +2296,59 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
             return runLen;
         };
 
-        // серия 64-битных MOV r, [база + смещение] (или MOV [база + смещение], r) с одной базой без индекса: сохранение и
-        // восстановление регистров через [rsp+N], чтение полей одной структуры. Одна проверка кэша страниц на весь
-        // диапазон (до 64 байт, смещения кратны 8 от наименьшего), дальше ldr/str. Промах или диапазон через границу
-        // страницы — запасной путь первой команды и выход из блока. Отладка: DIMOBOX_NOMOVRUN=1
-        auto movRun = [&]() -> uint32_t
+        // Use one translation for a run of integer or XMM moves. On failure
+        // the normal exit executes just the first instruction and checks RIP.
+        auto movRun = [&](unsigned width, bool store, bool aligned = false) -> uint32_t
         {
-            static const bool noRun = []() { char* v = nullptr; size_t len = 0; _dupenv_s(&v, &len, "DIMOBOX_NOMOVRUN"); bool r = v != nullptr; free(v); return r; }();
-
-            if (noRun || noFold || crossOnly || p66 || f2 || f3 || segBase || lockPrefix || !a.regCache)
+            static const bool noRun = getenv("DIMOBOX_NOMOVRUN") != nullptr;
+            const bool vec = width == 16;
+            if (noRun || noFold || crossOnly || f2 || p67 || segBase || lockPrefix || !a.regCache ||
+                (!vec && (p66 || f3)) || (p66 && f3) || count >= 63) return 0;
+            if (width != 8 && (smp || (!m.config.fastMode && !m.BootHleActive()))) return 0;
+            JitMoveRun r;
+            const uint32_t bytesRead = DecodeMoveRun(r, p, 0x1000 - pos - k, rex,
+                p66 ? 0x66 : f3 ? 0xF3 : 0, width, 64 - count, store);
+            if (!bytesRead) return 0;
+            if (vec)
             {
-                return 0;
+                a.Field(0, 9, off(&cr0));
+                a.Ubfx(9, 9, 2, 2);
+                fail.push_back(a.Cbnz(9));
             }
-
-            const bool store = op == 0x89;
-            int regs[8];
-            int64_t disps[8];
-            int nRegs = 0, base = -1;
-            uint32_t runLen = 0;
-            const uint8_t* q = p;                   // опкод текущей команды серии
-            uint8_t rx = rex;
-
-            while (nRegs < 8 && count + (uint32_t)nRegs < 64)
+            const int hb = cachedReg(r.base, 64);
+            if (hb >= 0) a.AddConstX(2, hb, r.low);
+            else { a.LoadG(2, r.base, 64, true); a.AddConstX(2, 2, r.low); }
+            if (aligned) { a.UbfxX(9, 2, 0, 4); fail.push_back(a.Cbnz(9)); }
+            a.Host64(store, int(r.high - r.low + width), fail, true);
+            a.AddX3(4, 4, 2);
+            for (unsigned i = 0; i < r.n; ++i)
             {
-                if (nRegs > 0)
+                if (a.tso && i) a.I(store ? 0xD5033BBFu : 0xD50339BFu);
+                const uint32_t slot = uint32_t((r.disp[i] - r.low) / width);
+                const int ri = r.regs[i];
+                const uint32_t addr = (slot << 10) | (4u << 5);
+                if (vec)
                 {
-                    // следующая: только REX.W (+R/B) и тот же опкод
-                    if ((q[0] & 0xFA) != 0x48 || pos + k + runLen + 16 > 0x1000) break;
-                    rx = q[0];
-                    if (q[1] != op) break;
-                    q++;
+                    if (store) a.XmmQ(false, 0, off(&xmm[ri]));
+                    a.I((store ? 0x3D800000u : 0x3DC00000u) | addr);
+                    if (!store) a.XmmQ(true, 0, off(&xmm[ri]));
+                    continue;
                 }
-
-                Op64 oi;
-                int ri = 0;
-                uint32_t ml = JitModRM64(q + 1, rx, oi, ri);
-
-                if (oi.isReg || oi.ripRel || oi.index >= 0 || oi.base < 0) break;
-                if (nRegs == 0) base = oi.base;
-                else if (oi.base != base) break;
-
-                // загрузка в саму базу: дальше база другая — она последняя в серии
-                regs[nRegs] = ri;
-                disps[nRegs] = oi.disp;
-                nRegs++;
-                runLen += (nRegs > 1 ? 1u : 0u) + 1 + ml;
-                q += 1 + ml;
-
-                if (!store && ri == base) break;
-            }
-
-            if (nRegs < 2)
-            {
-                return 0;
-            }
-
-            int64_t lo = disps[0], hi = disps[0];
-
-            for (int i = 1; i < nRegs; i++)
-            {
-                lo = std::min(lo, disps[i]);
-                hi = std::max(hi, disps[i]);
-            }
-
-            // смещения кратны 8 от наименьшего, диапазон не больше 64 байт (размер в retry-стабе — 6 бит)
-            while (nRegs >= 2)
-            {
-                bool okRun = hi + 8 - lo <= 64;
-                for (int i = 0; i < nRegs && okRun; i++) okRun = ((disps[i] - lo) & 7) == 0;
-                if (okRun) break;
-
-                // укоротить серию с конца
-                nRegs--;
-                uint32_t cut = 0;
-                {
-                    // пересчитать длину: заново пройти первые nRegs команд
-                    const uint8_t* r = p;
-                    for (int i = 0; i < nRegs; i++)
-                    {
-                        if (i > 0) { r++; cut++; }
-                        Op64 oi;
-                        int ri = 0;
-                        uint32_t ml = JitModRM64(r + 1, i == 0 ? rex : r[-1], oi, ri);
-                        cut += 1 + ml;
-                        r += 1 + ml;
-                    }
-                }
-                runLen = cut;
-                lo = hi = disps[0];
-                for (int i = 1; i < nRegs; i++) { lo = std::min(lo, disps[i]); hi = std::max(hi, disps[i]); }
-            }
-
-            if (nRegs < 2)
-            {
-                return 0;
-            }
-
-            const int bytes = (int)(hi + 8 - lo);
-            bool hiB = false;
-            int hb = a.CachedG(base, 64, true, hiB);
-
-            if (hb >= 0) a.AddConstX(2, hb, lo);
-            else { a.LoadG(2, base, 64, true); a.AddConstX(2, 2, lo); }
-
-            a.Host64(store, bytes, fail, true);
-            a.AddX3(4, 4, 2);                                       // X4 — адрес [база + lo] в памяти хоста
-
-            for (int i = 0; i < nRegs; i++)
-            {
-                if (a.tso && i > 0) a.I(store ? 0xD5033BBFu : 0xD50339BFu);
-
-                uint32_t slot = (uint32_t)((disps[i] - lo) / 8);
-                int h = cachedReg(regs[i], 64);
-
+                const int bits = int(width * 8);
+                int h = cachedReg(ri, bits);
                 if (store)
                 {
-                    if (h < 0) { a.LoadG(1, regs[i], 64, true); h = 1; }
-                    a.I(0xF9000000u | (slot << 10) | (4u << 5) | (uint32_t)h);     // str xh, [x4, #8 * slot]
-                }
-                else if (h >= 0)
-                {
-                    a.I(0xF9400000u | (slot << 10) | (4u << 5) | (uint32_t)h);     // ldr xh, [x4, #8 * slot]
+                    if (h < 0) { a.LoadG(1, ri, bits, true); h = 1; }
+                    a.I((width == 8 ? 0xF9000000u : 0xB9000000u) | addr | uint32_t(h));
                 }
                 else
                 {
-                    a.I(0xF9400000u | (slot << 10) | (4u << 5) | 0u);              // ldr x0, [x4, #8 * slot]
-                    a.StoreG(regs[i], 0, 64, true);
+                    a.I((width == 8 ? 0xF9400000u : 0xB9400000u) | addr | uint32_t(h < 0 ? 0 : h));
+                    if (h < 0) a.StoreG(ri, 0, bits, true);
                 }
             }
-
-            count += (uint32_t)(nRegs - 1);
-            return runLen;
+            count += r.n - 1;
+            return bytesRead;
         };
 
         // SF ZF PF по X0 (bits 32/64) -> W5
@@ -2843,7 +2700,7 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
 
                 native = true;
             }
-            else if ((op == 0x89 || op == 0x8B) && W && (len = movRun()) != 0)
+            else if ((op == 0x89 || op == 0x8B) && (len = movRun(W ? 8 : 4, op == 0x89)) != 0)
             {
                 native = true;
             }
@@ -4341,6 +4198,14 @@ uint8_t* PcCpu::JitCompile64(uint32_t startEip, uint32_t lin, const uint8_t* cod
                 }
                 }
 
+                native = true;
+            }
+            else if ((sseAny || sse66) &&
+                (op2 == 0x10 || op2 == 0x11 || op2 == 0x28 || op2 == 0x29 || op2 == 0x2B ||
+                 op2 == 0x6F || op2 == 0x7F || op2 == 0xE7) &&
+                (len = movRun(16, op2 == 0x11 || op2 == 0x29 || op2 == 0x2B || op2 == 0x7F || op2 == 0xE7,
+                    !(op2 == 0x10 || op2 == 0x11 || f3))) != 0)
+            {
                 native = true;
             }
             else if (sseAny || sse66)

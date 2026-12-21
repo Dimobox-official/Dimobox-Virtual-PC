@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 
 int RunMachineSettingsTests()
 {
@@ -59,12 +60,25 @@ int RunMachineSettingsTests()
         machine->PowerOn();
         check(!machine->hvOn && machine->cpu.jitEnabled == (PC_JIT_HOST != 0),
             "fast mode uses the software backend when hardware acceleration is disabled");
+        check(!machine->config.bootHle, "fast mode does not enable boot HLE");
     }
     VmConfig config;config.fastMode=true;config.name="Settings test";config.hpetEnabled=false;config.tscEnabled=false;config.multiThread=false;
     config.dnsServer="1.1.1.1";config.hostForward="tcp:8080:80";
     auto file=std::filesystem::temp_directory_path()/"dimobox-settings-roundtrip.cfg";
     VmConfig loaded;
+    check(!config.bootHle && !loaded.bootHle, "boot HLE defaults to off");
     check(config.Save(file.string())&&VmConfig::Load(file.string(),loaded)&&loaded.fastMode&&!loaded.hpetEnabled&&!loaded.tscEnabled&&!loaded.multiThread&&loaded.dnsServer==config.dnsServer&&loaded.hostForward==config.hostForward,"settings survive save and load");
+    config.fastMode = false;
+    config.bootHle = true;
+    check(config.Save(file.string()) && VmConfig::Load(file.string(), loaded) &&
+        loaded.bootHle && !loaded.fastMode, "boot HLE persists independently of fast mode");
+    config.bootHle = false;
+    check(config.Save(file.string()) && VmConfig::Load(file.string(), loaded) &&
+        !loaded.bootHle, "boot HLE can be disabled again");
+    loaded.bootHle = true;
+    std::ofstream(file) << "name=Legacy\nfastMode=1\n";
+    check(VmConfig::Load(file.string(), loaded) && loaded.fastMode && !loaded.bootHle,
+        "legacy configuration without bootHle stays off");
     std::filesystem::remove(file);
     std::printf("Machine settings tests: %d failed\n",failed);
     return failed?1:0;

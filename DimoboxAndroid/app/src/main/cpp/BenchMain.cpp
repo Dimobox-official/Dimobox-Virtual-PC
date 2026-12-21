@@ -6,6 +6,7 @@
 #include "PcFrontend.h"
 #include "VmConfig.h"
 #include "SurfaceTest.h"
+#include "PcBootHleTest.h"
 
 #include <atomic>
 #include <chrono>
@@ -160,6 +161,9 @@ static int TestGpuBlit()
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && !std::strcmp(argv[1], "--test-boot-hle")) return TestBootHle();
+    if (argc == 2 && !std::strcmp(argv[1], "--test-write-aliases")) return TestWriteAliases();
+    if (argc == 2 && !std::strcmp(argv[1], "--test-jit-startup")) return PcJitStartupTest();
     if (argc == 2 && !std::strcmp(argv[1], "--test-gpu-blit")) return TestGpuBlit();
     if (argc == 2 && !std::strcmp(argv[1], "--test-gpu-surfaces")) return TestGpuSurfaces();
     // dimocli --test-inet [сайт]: интернет через NAT, как у гостя (ping, DNS 10.0.2.3, HTTP)
@@ -242,6 +246,7 @@ int main(int argc, char** argv)
     pc.cpus = (int)vm.cpus;
     pc.turbo = vm.turbo;
     pc.fastMode = vm.fastMode;
+    pc.bootHle = vm.bootHle;
     pc.ac97 = vm.ac97;
     pc.acpi = vm.acpi;
     pc.cpu64 = vm.x64;
@@ -1112,6 +1117,10 @@ int main(int argc, char** argv)
     }
 
     std::printf("average %.1f MIPS\n", sum / (seconds > 0 ? seconds : 1));
+    const auto& boot = m.bootHleStats;
+    std::printf("boot HLE enabled=%d copy=%llu fill=%llu scan=%llu pio=%llu bytes\n",
+        int(m.config.bootHle), (unsigned long long)boot.copyBytes, (unsigned long long)boot.fillBytes,
+        (unsigned long long)boot.scanBytes, (unsigned long long)boot.pioBytes);
     {
         extern std::atomic<uint64_t> gZeroLoopDropped, gZeroLoopWritten;
         std::printf("zero loop: %llu pages dropped, %llu written\n", (unsigned long long)gZeroLoopDropped.load(), (unsigned long long)gZeroLoopWritten.load());

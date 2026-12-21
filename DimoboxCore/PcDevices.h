@@ -405,6 +405,10 @@ public:
 
     bool IsDataPort(uint16_t port) const { return port == base; }
 
+    // Ускорение REP INS только после обычного чтения с этого же порта.
+    uint32_t PioPosition() const { return bufPos; }
+    uint32_t CopyPioAfter(uint32_t before, uint8_t* dst, uint32_t width, uint32_t elements);
+
     uint32_t Read(uint16_t port, int bytes);
 
     void Write(uint16_t port, uint32_t value, int bytes);

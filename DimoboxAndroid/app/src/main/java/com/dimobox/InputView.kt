@@ -92,6 +92,11 @@ class InputView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
 
     override fun onPointerCaptureChange(hasCapture: Boolean) {
         super.onPointerCaptureChange(hasCapture)
+        if (Build.VERSION.SDK_INT >= 30) {
+            // Deliver captured relative motion without waiting for the UI's next frame.
+            requestUnbufferedDispatch(if (hasCapture) InputDevice.SOURCE_CLASS_TRACKBALL or
+                InputDevice.SOURCE_CLASS_POSITION else InputDevice.SOURCE_CLASS_NONE)
+        }
         // ЛКМ уже передана гостю. При получении захвата не обрываем перетаскивание.
         if (hasCapture) clearDeltas() else resetMouse()
     }
@@ -169,7 +174,10 @@ class InputView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
         if (e.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE) return onMouse(e)
 
         // сенсорный экран включён и гость его опрашивает — касания как на планшете; иначе обычный тачпад
-        if (e.actionMasked == MotionEvent.ACTION_DOWN) directGesture = direct && NativeBridge.touchState() != 0
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            directGesture = direct && NativeBridge.touchState() != 0
+            if (directGesture) requestUnbufferedDispatch(e)
+        }
         if (directGesture) {
             directTouch(e)
             if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) directGesture = false
@@ -231,6 +239,7 @@ class InputView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
     // физическая мышь без захвата: движение по разнице координат
     private fun onMouse(e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_CANCEL) { resetMouse(); return true }
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(e)
         updateRotation()
         if (Build.VERSION.SDK_INT >= 26 && capture && e.actionMasked == MotionEvent.ACTION_DOWN && !hasPointerCapture()) {
             requestFocus()

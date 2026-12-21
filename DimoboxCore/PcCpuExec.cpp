@@ -966,13 +966,19 @@ void PcCpu::StringOp(uint8_t opcode)
             if (pd >> 32) break;
             const uint32_t page = ad & ~0xFFFu;
             uint8_t* hd;
+            uint32_t repeat = 0;
 
             if (m.IsFast(page) && m.IsFast(page + 0xFFF))
             {
                 if (vramSteps) break;
                 hd = m.ram + ad;
-                // перекрытие «приёмник чуть дальше источника»: процессор размножает байты, memmove — нет
-                if (hs && hd > hs && hd < hs + len) break;
+                // Forward overlap propagates the initial pattern. Only whole
+                // elements repeat. Partial elements require ordered loads.
+                if (hs && hd > hs && hd < hs + len)
+                {
+                    repeat = uint32_t(hd - hs);
+                    if (repeat % bytes || smp || lockTx) break;
+                }
                 JitCheckWrite(ad, len);
             }
             else
@@ -1007,7 +1013,14 @@ void PcCpu::StringOp(uint8_t opcode)
 
             if (kind == 0xA4)
             {
-                std::memmove(hd, hs, len);
+                if (!repeat) std::memmove(hd, hs, len);
+                else if (repeat == 1) std::memset(hd, *hs, len);
+                else
+                {
+                    std::memcpy(hd, hs, repeat);
+                    for (uint32_t filled = repeat; filled < len; filled *= 2)
+                        std::memcpy(hd + filled, hd, std::min(filled, len - filled));
+                }
                 r[ESI] = si + len;
             }
             else if (bytes == 1)
@@ -1037,6 +1050,17 @@ void PcCpu::StringOp(uint8_t opcode)
             r[ECX] = count - n;
             done += len;
         }
+    }
+
+    // REP INSW/INSD. При доступе через bitmap TSS права могут изменяться
+    // самими записями в память: такие обращения всегда проверяем по одному.
+    PcAta* pio = nullptr;
+    if (opcode == 0x6D && rep && !Flag(FlagDF | FlagTF) && !watchPhys && !lockTx &&
+        m.BootHleActive() && (!ProtectedMode() || (!V86() && cpl <= Iopl())))
+    {
+        const uint16_t port = (uint16_t)r[EDX];
+        if (m.ata.IsDataPort(port)) pio = &m.ata;
+        else if (m.ata2.IsDataPort(port)) pio = &m.ata2;
     }
 
     for (uint32_t iteration = vramSteps; iteration < 8192; iteration++)
@@ -1086,9 +1110,30 @@ void PcCpu::StringOp(uint8_t opcode)
             CheckIo(port, (int)bytes);
 
             // сначала проверка записи, чтобы не потерять прочитанное из порта
-            Translate(SegAddr(ES, di, bytes, true), true, UserAccess());
-
+            const uint32_t lin = SegAddr(ES, di, bytes, true);
+            const uint64_t phys = Translate(lin, true, UserAccess());
+            const uint32_t before = pio ? pio->PioPosition() : 0;
             WrN(bits, ES, di, m.IoRead(port, (int)bytes));
+            if (pio && !(phys >> 32))
+            {
+                // Только остаток той же страницы, без смены ES, переноса DI
+                // и превышения бюджета REP. Первое слово проверило права и
+                // заполнило кэш записи, который исключает страницы кода JIT.
+                const uint32_t n = std::min(std::min(r[ECX] & amask, 8192u - iteration),
+                    (0x1000u - (lin & 0xFFF)) / bytes);
+                const uint32_t ad = (uint32_t)phys & m.a20Mask;
+                if (n > 1 && (uint64_t)di + n * bytes - 1 <= std::min(amask, seg[ES].hi) &&
+                    m.IsFast(ad) && HostPtr(writePages, lin) == m.ram + ad)
+                {
+                    const uint32_t extra = pio->CopyPioAfter(before, m.ram + ad + bytes, bytes, n - 1);
+                    // Обычный хвост цикла учтёт ещё один элемент.
+                    di += extra * bytes;
+                    r[ECX] -= extra;
+                    iteration += extra;
+                    m.ioCount[port] += extra;
+                    m.bootHleStats.pioBytes += extra * bytes;
+                }
+            }
             advanceDi = true;
             break;
         }

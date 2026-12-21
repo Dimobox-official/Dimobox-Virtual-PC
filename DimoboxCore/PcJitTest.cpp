@@ -1,5 +1,6 @@
 #include <sstream>
 #include "PcJitTest.h"
+#include "PcJitMemoryRun.h"
 
 #include "PcMachine.h"
 #include "X86Emitter.h"
@@ -641,6 +642,84 @@ struct NoTierScope
     NoTierScope() { gJitNoTier = true; }
     ~NoTierScope() { gJitNoTier = was; }
 };
+
+// One-shot blocks followed by a repeatedly executed subset. Same guest bytecode
+// and input state in both modes. Keep these timings separate from OS boot time.
+int PcJitStartupTest()
+{
+    if (!PcJitPageTableTest())
+    {
+        std::puts("FAIL JIT page table");
+        return 1;
+    }
+    std::puts("PASS JIT page table, cross-page invalidation and 16000 aliases");
+    // Same decoder as the ARM64 emitter, tested even on an x64 build host.
+    auto decode = [](std::initializer_list<uint8_t> code, unsigned width, uint8_t rx, uint8_t prefix,
+                     unsigned expected, unsigned len, unsigned avail = 64) {
+        uint8_t p[64] = {};
+        std::memcpy(p, code.begin(), code.size());
+        JitMoveRun run;
+        const unsigned bytes = DecodeMoveRun(run, p, avail, rx, prefix, width, 64, false);
+        return bytes == len && run.n == expected;
+    };
+    if (!decode({0x8B,0x03,0x8B,0x4B,4,0x8B,0x53,8}, 4,0,0,3,8) ||
+        !decode({0x8B,0x03,0x8B,0x5B,4,0x8B,0x53,8}, 4,0,0,2,5) ||
+        !decode({0x8B,0x03,0x48,0x8B,0x43,8}, 4,0,0,1,0) ||
+        !decode({0x8B,0x03,0x48,0x8B,0x43,8}, 8,0x48,0,2,6) ||
+        !decode({0x8B,0x03,0x8B,0x43,4}, 4,0,0,1,0,11) ||
+        !decode({0x0F,0x6F,0x03,0xF3,0x44,0x0F,0x6F,0x4B,16}, 16,0,0xF3,2,9) ||
+        !decode({0x0F,0x6F,0x03,0x66,0x0F,0x6F,0x4B,16}, 16,0,0xF3,1,0) ||
+        !decode({0x0F,0x10,0x03,0x0F,0x10,0x4B,48,0x0F,0x10,0x53,64}, 16,0,0,2,7) ||
+        !decode({0x0F,0x10,0x03,0x0F,0x10,0x4B,15}, 16,0,0,1,0) ||
+        !decode({0x8B,0x03,0x8B,0x41,4}, 4,0,0,1,0))
+        return 1;
+    std::puts("JIT memory run decoder: 10 passed");
+    constexpr uint32_t base = 0x200000, stride = 32, blocks = 262144, hot = 4096;
+    for (bool hle : {false, true, true, false})
+    {
+        PcConfig cfg;
+        cfg.ramMb = 16;
+        cfg.cpus = 1;
+        cfg.jit = true;
+        cfg.bootHle = hle;
+        cfg.hwAccel = false;
+        cfg.postDelayMs = 0;
+        auto m = std::make_unique<PcMachine>(cfg);
+        m->PowerOn();
+        EnterFlat(*m);
+        auto& c = m->cpu;
+        if (!c.halted || !c.seg[PcCpu::CS].big || m->BootHleActive() != hle) return 1;
+        for (uint32_t i = 0; i < blocks; ++i)
+        {
+            // add eax,1 / xor edx,eax / add ebx,edx / jmp next
+            const uint8_t block[] = {0x83,0xC0,1, 0x31,0xC2, 0x01,0xD3, 0xEB,stride-9};
+            std::memcpy(m->ram + base + i * stride, block, sizeof(block));
+        }
+        m->ram[base + blocks * stride] = 0xF4;
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            const auto first = c.jitCompiles;
+            const uint32_t size = pass ? hot : blocks;
+            uint32_t dx = 0, bx = 0;
+            for (uint32_t i = 1; i <= size; ++i) { dx ^= i; bx += dx; }
+            const auto begin = std::chrono::steady_clock::now();
+            for (int repeat = 0; repeat < (pass ? 64 : 1); ++repeat)
+            {
+                c.eip = base + (blocks - size) * stride;
+                c.r[PcCpu::EAX] = c.r[PcCpu::EBX] = c.r[PcCpu::EDX] = 0;
+                c.halted = false;
+                RunToHalt(*m, true);
+                if (!c.halted || c.eip != base + blocks * stride + 1 ||
+                    c.r[PcCpu::EAX] != size || c.r[PcCpu::EDX] != dx || c.r[PcCpu::EBX] != bx)
+                    return 1;
+            }
+            const double ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
+            std::printf("JIT startup hle=%d %s %.3f ms compiles=%llu checksum=%08X\n",
+                int(hle), pass ? "repeat" : "cold", ms, (unsigned long long)(c.jitCompiles-first), c.r[PcCpu::EBX]);
+        }
+    }
+    return 0;
+}
 
 int PcJit64RandomTest(int iterations, bool verbose)
 {

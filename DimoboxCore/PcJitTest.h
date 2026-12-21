@@ -3,6 +3,8 @@
 // JIT против интерпретатора на случайном 32-битном коде (плоский режим); число расхождений.
 // verbose — печатать первые расхождения и замер скорости цикла
 int PcJitRandomTest(int iterations, bool verbose);
+int PcJitStartupTest();
+bool PcJitPageTableTest();
 
 // DIMOBOX_JITSTAT=1: самые частые инструкции, отданные блоками интерпретатору
 void PcJitPrintStepStats();

@@ -392,21 +392,40 @@ class VmEditActivity : AppCompatActivity() {
         val cpuCap = f.dropdown(T.t("Execution cap (phone CPU load)", "Предел нагрузки процессора телефона", "Межа навантаження процесора"),
             caps.map { "$it%" }, caps.indexOf(cfg["cpuLimit"]?.toIntOrNull() ?: 100).let { if (it < 0) 3 else it })
         val jit = f.switch(T.t("JIT compiler", "JIT-компилятор", "JIT-компілятор"), flag("jit", true),
-            if (hasJit) T.t("Translates 32-bit guest code to native ARM64/x86-64 code: up to 6x faster", "Переводит 32-битный код гостя в машинный код ARM64/x86-64: до 6 раз быстрее",
-                "Перекладає 32-бітний код гостя в машинний код ARM64/x86-64: до 6 разів швидше")
-            else T.t("On ARM64 the fast interpreter works (ARM64 JIT is the next step)", "На ARM64 работает быстрый интерпретатор (JIT для ARM64 — следующий шаг)",
-                "На ARM64 працює швидкий інтерпретатор (JIT для ARM64 — наступний крок)"))
+            if (hasJit) T.t("Translates guest instructions into native code. Speed depends on the guest OS and CPU.",
+                "Переводит команды гостевой ОС в машинный код устройства. Скорость зависит от ОС и процессора.",
+                "Перекладає команди гостьової ОС у машинний код пристрою. Швидкість залежить від ОС і процесора.")
+            else T.t("This build uses the interpreter on this device.",
+                "На этом устройстве сборка использует интерпретатор.",
+                "На цьому пристрої збірка використовує інтерпретатор."))
         val fastMode = f.switch(T.t("Fast mode", "Быстрый режим", "Швидкий режим"), flag("fastMode", v == null && os == "win10"),
-            T.t("Uses JIT when available and skips the BIOS logo pause. Turn off to access BIOS Setup.",
-                "Включает JIT при поддержке и пропускает паузу логотипа. Для входа в BIOS отключите этот режим.",
-                "Вмикає JIT за наявності підтримки й пропускає паузу логотипа. Для входу в BIOS вимкніть цей режим."))
+            T.t("Enables JIT when available and keeps memory and desktop optimizations on after boot. Disable to enter BIOS Setup.",
+                "Включает JIT при поддержке и сохраняет ускорение памяти и рабочего стола после загрузки. Для входа в BIOS отключите этот режим.",
+                "Вмикає JIT за наявності підтримки та зберігає прискорення пам’яті й робочого столу після завантаження. Для входу в BIOS вимкніть цей режим."))
+        val bootHle = f.switch(T.t("Boot acceleration (HLE)", "Ускорение загрузки (HLE)", "Прискорення завантаження (HLE)"), flag("bootHle", false),
+            T.t("Experimental. For cold boots with one CPU. Enable JIT to defer compilation of rarely used code.",
+                "Экспериментальный режим для холодного запуска с одним ядром. Включите JIT, чтобы отложить компиляцию редко используемого кода.",
+                "Експериментальний режим для холодного запуску з одним ядром. Увімкніть JIT, щоб відкласти компіляцію рідко використовуваного коду."))
         val turbo = f.switch(T.t("⚡ Extreme speed", "⚡ Экстремальная скорость", "⚡ Екстремальна швидкість"), flag("turbo", false),
             T.t("Fewer device updates, emulation pinned to the fastest CPU cores. Timers stay correct.",
                 "Реже опрос устройств, эмуляция на самых быстрых ядрах. Время в гостевой системе идёт правильно.",
                 "Рідше опитування пристроїв, емуляція на найшвидших ядрах."))
+        f.action(T.t("Apply cold boot profile", "Профиль быстрого старта с нуля", "Профіль швидкого запуску з нуля")) {
+            cpuCount.select(0)
+            cpuCap.select(caps.indexOf(100))
+            jit.isChecked = hasJit
+            fastMode.isChecked = true
+            bootHle.isChecked = true
+            android.widget.Toast.makeText(this, T.t("1 CPU, 100%, Fast mode and HLE. Save to apply.",
+                "1 ядро, 100%, быстрый режим и HLE. Сохраните изменения.",
+                "1 ядро, 100%, швидкий режим і HLE. Збережіть зміни."), android.widget.Toast.LENGTH_LONG).show()
+        }
+        fun multipleCpus() = multiThread.isChecked && !disableAcpi.isChecked && ioapic.isChecked && cpuCount() > 0
         summaries["cpu"] = {
-            listOfNotNull(if (x64.isChecked) "x86-64" else "x86", if (multiThread.isChecked && !disableAcpi.isChecked && ioapic.isChecked && cpuCount() > 0) T.t("${cpuCount() + 1} CPUs", "${cpuCount() + 1} ЦП", "${cpuCount() + 1} ЦП") else null,
+            listOfNotNull(if (x64.isChecked) "x86-64" else "x86", if (multipleCpus()) T.t("${cpuCount() + 1} CPUs", "${cpuCount() + 1} ЦП", "${cpuCount() + 1} ЦП") else null,
                 if (hasJit && (jit.isChecked || fastMode.isChecked || turbo.isChecked)) "JIT" else T.t("interpreter", "интерпретатор", "інтерпретатор"),
+                if (!bootHle.isChecked) null else if (multipleCpus())
+                    T.t("HLE needs 1 CPU", "Для HLE нужно 1 ядро", "Для HLE потрібне 1 ядро") else "HLE",
                 if (sse.isChecked) "SSE2" else null, if (!disableAcpi.isChecked) "ACPI" else null, if (turbo.isChecked) "⚡" else null).joinToString(" · ")
         }
 
@@ -511,6 +530,18 @@ class VmEditActivity : AppCompatActivity() {
         names["fd"] = f.file(T.t("Floppy A: (.img)", "Дискета A: (.img)", "Дискета A: (.img)"), picked["fd"]?.second, { pickKind = "fd"; picker.launch(arrayOf("*/*")) }) { picked["fd"] = null to null; names["fd"]?.text = T.t("none", "нет", "немає") }
         names["hd"] = f.file(T.t("Existing hard disk image (.img .vhd .ddi .vmdk .vdi .qcow2 .qed .hdd)", "Готовый образ жёсткого диска (.img .vhd .ddi .vmdk .vdi .qcow2 .qed .hdd)", "Готовий образ диска (.img .vhd .vmdk .vdi .qcow2)"), picked["hd"]?.second, { pickKind = "hd"; picker.launch(arrayOf("*/*")) }) { picked["hd"] = null to null; names["hd"]?.text = T.t("none", "нет", "немає") }
         f.section(T.t("Controller and boot", "Контроллер и загрузка", "Контролер і завантаження"))
+        lateinit var legacyProfile: (Boolean) -> Unit
+        f.action(T.t("Set up a legacy PC", "Настроить старый ПК", "Налаштувати старий ПК")) {
+            com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle("DOS / Windows 95 / 98")
+                .setMessage(T.t(
+                    "BIOS, 1 x86 CPU, 128 MB, ISA, IDE, VGA, SB16 and NE2000. USB and PCI will be disabled. Images stay attached. SCSI needs a driver. Review before saving. Changing hardware may prevent an installed OS from booting.",
+                    "BIOS, 1 ядро x86, 128 МБ, ISA, IDE, VGA, SB16 и NE2000. USB и PCI отключатся. Пути к образам сохранятся. Для SCSI нужен драйвер. Проверьте настройки перед сохранением. После смены оборудования установленная ОС может не загрузиться.",
+                    "BIOS, 1 ядро x86, 128 МБ, ISA, IDE, VGA, SB16 і NE2000. USB і PCI вимкнуться. Шляхи до образів збережуться. Для SCSI потрібен драйвер. Перевірте налаштування перед збереженням. Після зміни обладнання ОС може не завантажитися."))
+                .setPositiveButton("ISA + IDE") { _, _ -> legacyProfile(false) }
+                .setNeutralButton("ISA + IDE + SCSI") { _, _ -> legacyProfile(true) }
+                .setNegativeButton(android.R.string.cancel, null).show()
+        }
         val isaOnly = f.switch(T.t("ISA machine (no PCI)", "Машина ISA (без PCI)", "Машина ISA (без PCI)"), flag("isaOnly", false),
             T.t("Legacy IDE, VGA, SB16 and NE2000; ACPI, USB and PCI cards are disabled. Change hardware only with a cold boot.",
                 "IDE, VGA, SB16 и NE2000; ACPI, USB и PCI-карты отключаются. После смены оборудования нужна холодная загрузка.",
@@ -533,7 +564,8 @@ class VmEditActivity : AppCompatActivity() {
         summaries["disks"] = {
             val hd = picked["hd"]?.second ?: v?.hddFile?.takeIf { it.exists() }?.name ?: (diskSize?.invoke()?.takeIf { it > 0 }?.let { T.t("new $it GB", "новый $it ГБ", "новий $it ГБ") })
             listOfNotNull(hd?.let { "HDD $it" } ?: T.t("no hard disk", "без жёсткого диска", "без диска"), picked["cd"]?.second?.let { "CD $it" },
-                picked["fd"]?.second?.let { "A: $it" }, if (sata() == 1) "AHCI" else "IDE").joinToString(" · ")
+                picked["fd"]?.second?.let { "A: $it" }, if (isaOnly.isChecked) "ISA / IDE" else if (sata() == 1) "AHCI" else "IDE",
+                if (scsiEnabled.isChecked) "AHA-1542A" else null).joinToString(" · ")
         }
 
         // ---- звук ----
@@ -644,6 +676,24 @@ class VmEditActivity : AppCompatActivity() {
         summaries["fw"] = { firmwareLabels[fw()] + if (numLock.isChecked) " · Num Lock" else "" }
         val offset = f.text(T.t("VM clock offset, hours", "Сдвиг часов ВМ, часы", "Зсув годинника ВМ, години"), ((cfg["timeOffset"]?.toLongOrNull() ?: 0) / 3600).toString(), true)
 
+        // Change only the editor controls. The normal save path still checks
+        // suspended machines, disk paths and the rest of the configuration.
+        legacyProfile = { withScsi ->
+            ram.select(128)
+            cpuCount.select(0)
+            fw.select(fws.indexOf("bios"))
+            sata.select(0)
+            vga.select(0)
+            nic.select(nics.indexOf("ne2000"))
+            nic2.select(nics2.indexOf(""))
+            listOf(x64, pae, ioapic, multiThread, usb, touch, usbDisk, usbDiskWrite,
+                usbBootFirst, hda, ac97, voodoo).forEach { it.isChecked = false }
+            listOf(disableAcpi, disableHpet, isaOnly, sb16, speaker, logoFix).forEach { it.isChecked = true }
+            scsiEnabled.isChecked = withScsi
+            android.widget.Toast.makeText(this, "SB16 220h · IRQ 5 · DMA 1/5" +
+                if (withScsi) "\nAHA-1542A 330h · IRQ 11 · DMA 6" else "", android.widget.Toast.LENGTH_LONG).show()
+        }
+
         // ---- управление ----
         page(T.t("Controls and screen", "Управление и экран", "Керування і екран"), R.drawable.ic_m_gamepad) { summaries["ctl"]?.invoke() ?: "" }
         f.section(T.t("Controls (this phone)", "Управление (на телефоне)", "Керування (на телефоні)"))
@@ -747,6 +797,7 @@ class VmEditActivity : AppCompatActivity() {
             target.setFlag("jit", jit.isChecked)
             target.setFlag("turbo", turbo.isChecked)
             target.setFlag("fastMode", fastMode.isChecked)
+            if (vm == null || "bootHle" in target.cfg || bootHle.isChecked) target.setFlag("bootHle", bootHle.isChecked)
             target.cfg["vramMb"] = if (retainVram?.isChecked == true && vram() == 128) savedVram.toString() else vram().toString()
             run {
                 val g = gui()

@@ -200,6 +200,7 @@ struct PcConfig
     // экстремальная скорость: порции по 50 000 инструкций между опросами устройств (вместо 10 000), JIT всегда
     bool turbo = false;
     bool fastMode = false;
+    bool bootHle = false;
 
     // папка ВМ (UTF-8): там хранятся обои оболочки и т. п.; пусто — не сохранять
     std::string vmFolder;
@@ -407,6 +408,25 @@ public:
 
 
     PcConfig config;
+
+    // Per-power-on, host-only. A guest has no portable "desktop ready" signal.
+    // Limit acceleration by guest work rather than host speed or paused time.
+    struct BootHleStats
+    {
+        uint64_t copyBytes = 0, fillBytes = 0, scanBytes = 0, pioBytes = 0;
+    } bootHleStats;
+    static constexpr uint64_t BootHleBudget = 32'000'000'000ull;
+    uint64_t bootHleStart = 0;
+    bool bootHleArmed = false;
+#if defined(__ANDROID__)
+    // Sampled by the CPU thread. The UI must not read live CPU registers.
+    std::atomic<bool> showBootHle{false};
+#endif
+    bool BootHleActive() const
+    {
+        return bootHleArmed && cpuCount == 1 && !hv &&
+            cpu.instructions - bootHleStart < BootHleBudget;
+    }
 
     // ---- SMP (config.cpus > 1, PcSmp.cpp) ----
 

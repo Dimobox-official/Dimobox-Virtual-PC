@@ -1,0 +1,36 @@
+before working set peak 181338112
+before JIT startup hle=0 cold 330.705 ms compiles=198791 checksum=00040000
+before JIT startup hle=0 repeat 5.056 ms compiles=83 checksum=00401000
+before JIT startup hle=1 cold 55.123 ms compiles=2098 checksum=00040000
+before JIT startup hle=1 repeat 10.526 ms compiles=4029 checksum=00401000
+before JIT startup hle=1 cold 54.273 ms compiles=2098 checksum=00040000
+before JIT startup hle=1 repeat 12.163 ms compiles=4029 checksum=00401000
+before JIT startup hle=0 cold 322.511 ms compiles=198791 checksum=00040000
+before JIT startup hle=0 repeat 5.144 ms compiles=83 checksum=00401000
+after working set peak 167579648
+after JIT startup hle=0 cold 321.621 ms compiles=198791 checksum=00040000
+after JIT startup hle=0 repeat 5.266 ms compiles=83 checksum=00401000
+after JIT startup hle=1 cold 50.538 ms compiles=2098 checksum=00040000
+after JIT startup hle=1 repeat 11.041 ms compiles=4029 checksum=00401000
+after JIT startup hle=1 cold 51.782 ms compiles=2098 checksum=00040000
+after JIT startup hle=1 repeat 11.016 ms compiles=4029 checksum=00401000
+after JIT startup hle=0 cold 315.623 ms compiles=198791 checksum=00040000
+after JIT startup hle=0 repeat 5.206 ms compiles=83 checksum=00401000
+after working set peak 167550976
+after JIT startup hle=0 cold 352.209 ms compiles=198791 checksum=00040000
+after JIT startup hle=0 repeat 5.465 ms compiles=83 checksum=00401000
+after JIT startup hle=1 cold 50.593 ms compiles=2098 checksum=00040000
+after JIT startup hle=1 repeat 11.769 ms compiles=4029 checksum=00401000
+after JIT startup hle=1 cold 46.489 ms compiles=2098 checksum=00040000
+after JIT startup hle=1 repeat 10.669 ms compiles=4029 checksum=00401000
+after JIT startup hle=0 cold 330.892 ms compiles=198791 checksum=00040000
+after JIT startup hle=0 repeat 5.314 ms compiles=83 checksum=00401000
+before working set peak 173801472
+before JIT startup hle=0 cold 334.817 ms compiles=198791 checksum=00040000
+before JIT startup hle=0 repeat 6.012 ms compiles=83 checksum=00401000
+before JIT startup hle=1 cold 60.392 ms compiles=2098 checksum=00040000
+before JIT startup hle=1 repeat 10.676 ms compiles=4029 checksum=00401000
+before JIT startup hle=1 cold 54.444 ms compiles=2098 checksum=00040000
+before JIT startup hle=1 repeat 10.569 ms compiles=4029 checksum=00401000
+before JIT startup hle=0 cold 329.599 ms compiles=198791 checksum=00040000
+before JIT startup hle=0 repeat 4.786 ms compiles=83 checksum=00401000

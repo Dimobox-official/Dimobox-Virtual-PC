@@ -4,12 +4,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <vector>
 
 namespace AndroidFrame
 {
-    struct Rows
+    struct Rect
     {
         int first, end;
+        int left, right;
+        size_t pixels() const { return size_t(end - first) * (right - left); }
     };
 
     // Coverage is conservative. Every skipped row was compared in full.
@@ -17,17 +20,25 @@ namespace AndroidFrame
     struct Damage
     {
         static constexpr int MaxBands = 8;
-        Rows bands[MaxBands]{};
+        Rect bands[MaxBands]{};
         int count = 0;
 
-        static Damage Full(int height)
+        static Damage Full(int width, int height)
         {
-            return { { {0, height} }, 1 };
+            return { { {0, height, 0, width} }, 1 };
         }
 
-        Rows bounds() const
+        Rect bounds() const
         {
-            return count ? Rows{bands[0].first, bands[count - 1].end} : Rows{};
+            if (!count) return {};
+            Rect result = bands[0];
+            result.end = bands[count - 1].end;
+            for (int i = 1; i < count; ++i)
+            {
+                result.left = std::min(result.left, bands[i].left);
+                result.right = std::max(result.right, bands[i].right);
+            }
+            return result;
         }
     };
 
@@ -60,11 +71,11 @@ namespace AndroidFrame
         for (int row = first + 1; row + chunk < end; row += chunk)
         {
             if (!equal(row, chunk)) continue;
-            if (row > run) changed.bands[changed.count++] = {run, row};
+            if (row > run) changed.bands[changed.count++] = {run, row, 0, width};
             run = row + chunk;
             if (changed.count == Damage::MaxBands - 1) break;
         }
-        changed.bands[changed.count++] = {run, end};
+        changed.bands[changed.count++] = {run, end, 0, width};
         // Tighten only the interior edges of sparse runs. In the common
         // full-frame case no additional row comparisons are needed.
         if (changed.count > 1)
@@ -78,6 +89,42 @@ namespace AndroidFrame
                     while (band.first + 1 < band.end && equal(band.end - 1, 1)) --band.end;
             }
         }
+        // Clip the sides of tall windows as well as cursors. Once a row has
+        // established the bounds, verify each outside margin in one call.
+        for (int i = 0; i < changed.count; ++i)
+        {
+            auto& band = changed.bands[i];
+            if (width < 64) continue;
+            int left = width, right = 0;
+            for (int y = band.first; y < band.end && right - left <= width / 2; ++y)
+            {
+                const auto* row = src + size_t(y) * pitch;
+                const auto* old = previous + size_t(y) * width;
+                auto equalSpan = [&](int x, int n) {
+                    return std::memcmp(row + size_t(x) * 4, old + x, size_t(n) * 4) == 0;
+                };
+                if (left && (left == width || !equalSpan(0, left)))
+                {
+                    int x = 0;
+                    while (x + 256 <= left && equalSpan(x, 256)) x += 256;
+                    while (x < left && equalSpan(x, std::min(16, left - x))) x += 16;
+                    left = std::min(left, x);
+                }
+                if (right < width && (!right || !equalSpan(right, width - right)))
+                {
+                    int r = width;
+                    while (r - 256 >= right && equalSpan(r - 256, 256)) r -= 256;
+                    while (r > right && equalSpan(std::max(right, r - 16), std::min(16, r - right))) r -= 16;
+                    right = std::max(right, r);
+                }
+            }
+            // A racing guest can undo a change during the second scan.
+            if (left < right && right - left <= width / 2)
+            {
+                band.left = left;
+                band.right = right;
+            }
+        }
         return changed;
     }
 
@@ -86,13 +133,27 @@ namespace AndroidFrame
         const size_t rowBytes = size_t(width) * 4;
         for (int i = 0; i < damage.count; ++i)
         {
-            const auto [first, end] = damage.bands[i];
-            if (pitch == rowBytes)
+            const auto [first, end, left, right] = damage.bands[i];
+            if (pitch == rowBytes && left == 0 && right == width)
                 std::memcpy(dest + size_t(first) * width, src + size_t(first) * pitch, (end - first) * rowBytes);
             else
                 for (int row = first; row < end; ++row)
-                    std::memcpy(dest + size_t(row) * width, src + size_t(row) * pitch, rowBytes);
+                    std::memcpy(dest + size_t(row) * width + left, src + size_t(row) * pitch + left * 4,
+                        size_t(right - left) * 4);
         }
+    }
+
+    // ES 2.0 has no core unpack row length. Keep one reusable staging buffer
+    // for narrow rectangles, and upload full rows directly.
+    inline const uint32_t* Upload(const uint32_t* frame, int width, Rect rect, std::vector<uint32_t>& packed)
+    {
+        const auto* start = frame + size_t(rect.first) * width + rect.left;
+        const int span = rect.right - rect.left;
+        if (span == width || rect.end - rect.first == 1) return start;
+        if (packed.size() < rect.pixels()) packed.resize(rect.pixels());
+        for (int i = 0; i < rect.end - rect.first; ++i)
+            std::memcpy(packed.data() + size_t(i) * span, start + size_t(i) * width, size_t(span) * 4);
+        return packed.data();
     }
 
     // ANativeWindow may expand requested damage to repair an older buffer.

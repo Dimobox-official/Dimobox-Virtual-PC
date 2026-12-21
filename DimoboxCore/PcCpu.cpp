@@ -2,6 +2,7 @@
 #include "PcMachine.h"
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -169,24 +170,27 @@ void PcCpu::ForgetWriteHost(const uint8_t* hostPage)
         return;
     }
 
-    if (tlb32Used)
+    // A flush may leave stale index nodes. Tags are authoritative. An entry
+    // is relinked on every refill, even after a flush or physical remap.
+    uint16_t node = writeNext[WriteHead(hostPage)];
+    while (node)
     {
-        std::memset(writePages, 0, sizeof(writePages));
-    }
-
-    for (int i = 0; i < HostPages64; i++)
-    {
-        HostPage64& e = write64[i];
-
-        if (e.tag)
+        const uint16_t next = writeNext[node];
+        if (node <= HostPages64)
         {
-            const uint64_t linPage = (((e.tag & ~(1ull << 63)) - 1) << 12);
-
-            if (e.host + linPage == hostPage)
-            {
+            HostPage64& e = write64[node - 1];
+            const uint64_t linPage = ((e.tag & ~(1ull << 63)) - 1) << 12;
+            if (e.tag && uintptr_t(e.host) + uintptr_t(linPage) == uintptr_t(hostPage))
                 e.tag = 0;
-            }
+            if (!e.tag) UnlinkWrite(node);
         }
+        else
+        {
+            auto& e = writePages[node - HostPages64 - 1];
+            if (e.tag && e.host == hostPage) e.tag = 0;
+            if (!e.tag) UnlinkWrite(node);
+        }
+        node = next;
     }
 }
 
@@ -303,6 +307,29 @@ bool PcCpu::Cr3SwitchKeepsUser(uint64_t oldCr3, uint64_t newCr3)
 }
 
 
+void PcCpu::DropNonGlobal64(bool kernelOnly)
+{
+    static_assert(Tlb64Size % 64 == 0);
+    for (unsigned group = 0; group < Tlb64Size / 64; ++group)
+    {
+        uint64_t pending = nonGlobalTlb64[group];
+        if (!pending) continue;
+        uint64_t keep = 0;
+        while (pending)
+        {
+            const unsigned bit = std::countr_zero(pending);
+            pending &= pending - 1;
+            Tlb64& t = tlb64[group * 64 + bit];
+            if (!t.tag || (t.perm & 0x10)) continue;
+            if (kernelOnly && !((t.tag - 1) & (1ull << 35)))
+                keep |= 1ull << bit;
+            else
+                t.tag = 0;
+        }
+        nonGlobalTlb64[group] = keep;
+    }
+}
+
 void PcCpu::FlushTlbKernelOnly()
 {
     tlbFlushes++;
@@ -318,15 +345,7 @@ void PcCpu::FlushTlbKernelOnly()
     // верхняя половина: номер страницы с битом 35 (бит 47 адреса)
     auto upper = [](uint64_t page) { return ((page >> 35) & 1) != 0; };
 
-    for (int i = 0; i < Tlb64Size; i++)
-    {
-        Tlb64& t = tlb64[i];
-
-        if (t.tag && !(t.perm & 0x10) && upper(t.tag - 1))
-        {
-            t.tag = 0;
-        }
-    }
+    DropNonGlobal64(true);
 
     // read64/write64: записи нижней половины живут и остаются в списке «заполненных после смены» (их проверит
     // следующая настоящая смена процесса); записи ядра — как в FlushTlbUser
@@ -423,15 +442,7 @@ void PcCpu::FlushTlbUser()
         tlb32Used = false;
     }
 
-    for (int i = 0; i < Tlb64Size; i++)
-    {
-        Tlb64& t = tlb64[i];
-
-        if (t.tag && !(t.perm & 0x10))
-        {
-            t.tag = 0;
-        }
-    }
+    DropNonGlobal64(false);
 
     // read64/write64 (размер HostPages64): запись живёт, если её страница глобальная и tlb64 держит ту же страницу.
     // Проверяются только записи, заполненные после прошлой смены (остальные её уже пережили — глобальные)
@@ -578,6 +589,7 @@ void PcCpu::FlushTlb()
     ForgetUserEpochs();
     std::memset(tlb, 0, sizeof(tlb));
     std::memset(tlb64, 0, sizeof(tlb64));
+    std::memset(nonGlobalTlb64, 0, sizeof(nonGlobalTlb64));
     fetchLin64 = ~0ull;
     fetchHost64 = nullptr;
     std::memset(largeRegions, 0, sizeof(largeRegions));
@@ -1514,6 +1526,7 @@ void PcCpu::CachePage(uint32_t lin, uint64_t phys, bool write, bool user)
 
     e.tag = ((lin >> 12) + 1) | (user ? 0x80000000u : 0u);
     e.host = host;
+    if (write) IndexWrite(HostPages64 + ((lin >> 12) & (HostPages - 1)), host);
 }
 
 

@@ -82,6 +82,30 @@ class LegacySupportTest {
         assertEquals(0x1C, KeyMap.fromKeyCode(android.view.KeyEvent.KEYCODE_DPAD_CENTER))
     }
 
+    @Test fun providerCopiesWholeMachineAndRejectsRecursiveOrBusyCopies() {
+        val root = Files.createTempDirectory("dimobox-vm-copy").toFile().canonicalFile
+        try {
+            val paths = DocumentPaths(mapOf("files" to root))
+            val vm = File(root, "Win98").apply { mkdir() }
+            File(vm, "empty").mkdir()
+            val nested = File(vm, "sub").apply { mkdir() }
+            val image = File(nested, "disk.ddi").apply { writeBytes(ByteArray(300001) { it.toByte() }) }
+            val duplicate = paths.copyTree(vm, root) { true }
+            assertEquals("Win98 (2)", duplicate.name)
+            assertTrue(File(duplicate, "empty").isDirectory)
+            assertArrayEquals(image.readBytes(), File(duplicate, "sub/disk.ddi").readBytes())
+            for (target in listOf(nested, root)) {
+                try {
+                    paths.copyTree(vm, target) { it != image }
+                    fail("recursive or busy copy")
+                } catch (_: FileNotFoundException) {}
+            }
+            assertFalse(File(nested, "Win98").exists())
+            assertFalse(File(root, "Win98 (3)").exists())
+            assertTrue(image.isFile)
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun providerCopiesAndMovesWithoutReplacingImages() {
         val root = Files.createTempDirectory("dimobox-copy").toFile().canonicalFile
         try {

@@ -1,4 +1,5 @@
 #include "PcMachine.h"
+#include "PcJitTest.h"
 #include "X86Emitter.h"
 #include <chrono>
 #include <memory>
@@ -82,8 +83,54 @@
     }
 
 extern bool gJitNoTier;
-int main()
+// Run with --startup against libdimobox.so from the APK. Exercise grouped
+// memory accesses with both a TLB hit and a split at a 4 KiB boundary.
+static int TestStartup()
 {
+    if (PcJitStartupTest()) return 1;
+    PcConfig cfg;
+    cfg.ramMb=16; cfg.postDelayMs=0; cfg.acpi=false; cfg.cpu64=true;
+    cfg.hwAccel=false; cfg.jit=true; cfg.bootHle=true; cfg.cpus=1;
+    auto m=std::make_unique<PcMachine>(cfg);
+    m->PowerOn();
+    EnterLong(*m);
+    auto& c=m->cpu;
+    if (!c.Mode64() || !m->BootHleActive()) return 2;
+    gJitNoTier=true;
+    const uint8_t moves[] = {
+        0x8B,0x06, 0x8B,0x4E,4, 0x8B,0x56,8, 0x8B,0x5E,12,
+        0x89,0x07, 0x89,0x4F,4, 0x89,0x57,8, 0x89,0x5F,12,
+        0xF3,0x0F,0x6F,0x46,16, 0xF3,0x44,0x0F,0x6F,0x4E,32,
+        0xF3,0x0F,0x7F,0x47,16, 0xF3,0x44,0x0F,0x7F,0x4F,32,
+        0x0F,0x10,0x56,48, 0x0F,0x10,0x5E,64,
+        0x0F,0x11,0x57,48, 0x0F,0x11,0x5F,64, 0xF4
+    };
+    std::memcpy(m->ram+0x20000,moves,sizeof(moves));
+    c.cr0 &= ~12u;
+    c.cr4 |= 0x200;
+    for (unsigned off : {0u, 3u, 4032u, 4064u, 4088u, 4095u})
+    {
+        unsigned src=0x80000+off, dst=0xA0000+off;
+        for(unsigned i=0;i<80;i++) m->ram[src+i]=uint8_t(i*29+off);
+        std::memset(m->ram+dst-1,0xCD,82);
+        c.FlushTlb();
+        c.SetRip(0x20000); c.halted=false; c.eflags=2;
+        c.g[PcCpu::ESI]=src; c.g[PcCpu::EDI]=dst;
+        for(int i=0;i<4;i++) c.g[i]=~0ull;
+        for(int i=0;i<64 && !c.halted;i++) c.Run(256);
+        if(!c.halted || c.Rip()!=0x20000+sizeof(moves) ||
+           std::memcmp(m->ram+src,m->ram+dst,80) ||
+           m->ram[dst-1]!=0xCD || m->ram[dst+80]!=0xCD) return 3;
+        for(int i=0;i<4;i++) if(c.g[i]>>32) return 4;
+    }
+    if (!c.jitInstructions) return 5;
+    std::puts("ARM64 JIT grouped moves: 6 passed");
+    return 0;
+}
+
+int main(int argc, char** argv)
+{
+    if (argc==2 && !std::strcmp(argv[1],"--startup")) return TestStartup();
     PcConfig cfg; cfg.ramMb=16; cfg.postDelayMs=0; cfg.acpi=false; cfg.cpu64=true; cfg.hwAccel=false;
     auto m=std::make_unique<PcMachine>(cfg);m->PowerOn();EnterLong(*m);
     auto& c=m->cpu;

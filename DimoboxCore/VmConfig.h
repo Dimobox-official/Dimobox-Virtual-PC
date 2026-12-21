@@ -96,6 +96,7 @@ struct VmConfig
     // экстремальная скорость: реже опрос устройств, кадр 30 Гц, JIT всегда включён
     bool turbo = false;
     bool fastMode = false;
+    bool bootHle = false;
 
     // звуковая карта AC'97 (Windows XP — драйвер встроен)
     bool ac97 = true;

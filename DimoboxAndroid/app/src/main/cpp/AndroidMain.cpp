@@ -79,6 +79,7 @@ namespace
         AAudioStream* audio = nullptr;
         int32_t lastXruns = 0;
         std::atomic<bool> running{ false };
+        std::chrono::steady_clock::time_point coldStart{};
         std::thread worker;
         std::thread painter;
         std::string error;
@@ -410,6 +411,7 @@ namespace
         pc.jit = vm.jit || vm.turbo;
         pc.turbo = vm.turbo;
         pc.fastMode = vm.fastMode;
+        pc.bootHle = vm.bootHle;
         pc.ac97 = vm.ac97;
         pc.win9xLogoFix = vm.win9xLogoFix;
         pc.acpi = vm.acpi;
@@ -574,6 +576,7 @@ namespace
         GLint maxTexture = 0;
         GLenum filter = 0;
         GLint aPos = -1, uTex = -1, uCrt = -1;
+        std::vector<uint32_t> packed;
 
         void Destroy()
         {
@@ -713,9 +716,9 @@ namespace
             }
             else for (int i = 0; i < damage.count; ++i)
             {
-                const auto [first, end] = damage.bands[i];
-                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, first, w, end - first, GL_RGBA, GL_UNSIGNED_BYTE,
-                    px + (size_t)first * w);
+                const auto rect = damage.bands[i];
+                glTexSubImage2D(GL_TEXTURE_2D, 0, rect.left, rect.first, rect.right - rect.left,
+                    rect.end - rect.first, GL_RGBA, GL_UNSIGNED_BYTE, AndroidFrame::Upload(px, w, rect, packed));
             }
 
             glUniform1f(uCrt, crt ? 1.0f : 0.0f);
@@ -737,8 +740,8 @@ namespace
         }
 
         const auto rows = damage.bounds();
-        const bool partial = !resized && damage.count && (rows.first > 0 || rows.end < h);
-        ARect repair{0, partial ? rows.first : 0, w, partial ? rows.end : h};
+        const bool partial = !resized && damage.count && rows.pixels() < size_t(w) * h;
+        ARect repair = partial ? ARect{rows.left, rows.first, rows.right, rows.end} : ARect{0, 0, w, h};
         ANativeWindow_Buffer buf{};
         if (ANativeWindow_lock(win, &buf, partial ? &repair : nullptr) != 0) return false;
         const bool valid = buf.bits && buf.width == w && buf.height == h && buf.stride >= w &&
@@ -783,7 +786,7 @@ namespace
         size_t previousN = 0;
         bool previousCrt = false;
         auto start = std::chrono::steady_clock::now();
-        auto lastPresent = start, fpsStart = start, activeUntil = start;
+        auto lastPresent = start, fpsStart = start, activeUntil = start, burstUntil = start;
         unsigned inputGen = gInputGen.load();
         int frames = 0;
         gPaintFps = 0;
@@ -858,6 +861,8 @@ namespace
             {
                 inputGen = input;
                 activeUntil = frameStart + std::chrono::milliseconds(150);
+                if (s->machine->config.fastMode)
+                    burstUntil = frameStart + std::chrono::milliseconds(40);
             }
             int w = 640, h = 480;
             long ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(frameStart - start).count();
@@ -875,7 +880,7 @@ namespace
             gFrameH = h;
 
             size_t n = (size_t)w * h;
-            auto damage = AndroidFrame::Damage::Full(h);
+            auto damage = AndroidFrame::Damage::Full(w, h);
             if (previousN == n && w == gShotW && h == gShotH)
             {
                 damage = AndroidFrame::Compare(linear ? linear : reinterpret_cast<const uint8_t*>(pixels.data()),
@@ -951,11 +956,15 @@ namespace
             // При движении EGL задаёт темп экрана. На неподвижном рабочем столе
             // снижаем частоту проверок до 30 Гц, не задерживая следующий ввод.
             int periodMs = retry ? 33 : 8;
+            // After an input event the guest may still be drawing. Recheck
+            // sooner on small linear desktops, without spinning on 4K frames.
+            if (!retry && linear && frameStart < burstUntil && n <= 2304000 &&
+                (same || damage.bounds().pixels() < n / 4)) periodMs = 4;
             if (!retry && same && frameStart >= activeUntil && idleFrames > 8) periodMs = idleFrames > 24 ? 33 : 16;
             std::unique_lock<std::mutex> lock(gHandLock);
             gHandCv.wait_until(lock, frameStart + std::chrono::milliseconds(periodMs), [&] {
                 return gen != gWindowGen || !s->running || gForceDraw.load() ||
-                    (!retry && periodMs > 8 && inputGen != gInputGen.load(std::memory_order_relaxed));
+                    (!retry && periodMs > 4 && inputGen != gInputGen.load(std::memory_order_relaxed));
             });
         }
 
@@ -1194,6 +1203,7 @@ JNIEXPORT jstring JNICALL Java_com_dimobox_NativeBridge_start(JNIEnv* env, jclas
 
     Session* raw = s.get();
 
+    if (!restore) s->coldStart = std::chrono::steady_clock::now();
     s->worker = std::thread([raw] { PinToFastCores(raw->machine->cpuCount); raw->machine->ThreadMain(raw->running); });
     s->painter = std::thread([raw] { PaintLoop(raw); });
 
@@ -1556,7 +1566,15 @@ JNIEXPORT jstring JNICALL Java_com_dimobox_NativeBridge_status(JNIEnv* env, jcla
     std::snprintf(text, sizeof(text), "%.0f MIPS  %d FPS%s  %dx%d%s%s%s", m->mips.load(), gPaintFps.load(), rate, gFrameW.load(), gFrameH.load(),
         m->paused ? "  ||" : "", (PC_JIT_HOST && m->config.jit) ? "  JIT" : "", m->config.turbo ? "  TURBO" : "");
 
-    std::string statusText=text;
+    std::string statusText;
+    if (gSession->coldStart != std::chrono::steady_clock::time_point{})
+    {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now() - gSession->coldStart).count();
+        if (elapsed < 180) statusText = "+" + std::to_string(elapsed) + "s  ";
+    }
+    if (m->showBootHle.load(std::memory_order_relaxed)) statusText += "HLE  ";
+    statusText += text;
     if (!m->net.nat.Error().empty()) statusText += " | " + m->net.nat.Error();
     return env->NewStringUTF(statusText.c_str());
 }

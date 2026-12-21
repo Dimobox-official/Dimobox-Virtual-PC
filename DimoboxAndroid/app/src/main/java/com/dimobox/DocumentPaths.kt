@@ -69,6 +69,36 @@ internal class DocumentPaths(roots: Map<String, File>) {
         }
     }
 
+    // A folder may contain disk images much larger than the Java heap.
+    // Stream each file, refuse linked paths and never replace an existing VM.
+    fun copyTree(source: File, parent: File, allowed: (File) -> Boolean): File {
+        if (isRoot(source) || inside(source, parent) || !allowed(source))
+            throw FileNotFoundException("Invalid copy or active VM")
+        val made = ArrayList<File>()
+        fun copy(src: File, dest: File, depth: Int): File {
+            if (depth > 128 || !allowed(src) || !allowed(dest))
+                throw FileNotFoundException("Folder too deep or in use")
+            if (!src.isDirectory) return copyFile(src, dest).also { made.add(it) }
+            val folder = destination(dest, src.name, directory = true, unique = depth == 0)
+            if (!folder.mkdir()) throw FileNotFoundException("Cannot create folder")
+            made.add(folder)
+            for (child in src.listFiles() ?: throw FileNotFoundException("Cannot list folder")) {
+                copy(checked(src, child), folder, depth + 1)
+            }
+            return folder
+        }
+        try {
+            return copy(source, parent, 0)
+        } catch (e: Exception) {
+            // Only undo this operation's creations. Never recurse into an
+            // unrelated file that appeared during the copy.
+            for (item in made.asReversed()) runCatching {
+                if (item.absoluteFile == item.canonicalFile) item.delete()
+            }
+            throw e
+        }
+    }
+
     fun move(source: File, oldParent: File, parent: File): File {
         if (isRoot(source) || source.parentFile != oldParent || inside(source, parent))
             throw FileNotFoundException("Invalid move")

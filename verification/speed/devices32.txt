@@ -1,0 +1,30 @@
+PASS AHA reset status
+PASS DMA6, IRQ11 and adapter ID7
+PASS command completion interrupt
+PASS interrupt reset
+PASS seven target IDs and reserved adapter ID
+PASS mailbox initialized
+PASS INQUIRY via CCB/mailbox
+PASS READ CAPACITY
+PASS WRITE6 stores data
+PASS READ6 returns data
+PASS READ10
+PASS short DMA buffer rejected before overwriting RAM
+PASS scatter/gather across two spans
+PASS bad DMA range does not write to disk
+PASS missing target selection timeout
+PASS invalid command CHECK CONDITION and auto-sense
+PASS write protected target
+PASS MODE SENSE10 disk geometry and block descriptor
+PASS SCSI CD-ROM TOC with data track and lead-out
+PASS TOC truncated to allocation length
+PASS SCSI CD-ROM MODE SENSE10 capabilities
+PASS SCSI CD-ROM READ12 full sector
+PASS SCSI CD-ROM WRITE12 blocked
+PASS full incoming mailbox preserves request
+PASS request retried after incoming mailbox clears
+PASS snapshot preserves partial adapter command
+PASS hard reset
+PASS ISA mode hides PCI
+PASS PCI default remains available
+Legacy devices: 29 passed

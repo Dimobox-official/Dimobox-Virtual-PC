@@ -1,0 +1,13 @@
+A: android:name(0x01010003)="android.intent.category.LEANBACK_LAUNCHER" (Raw: "android.intent.category.LEANBACK_LAUNCHER")
+A: android:name(0x01010003)="android.software.leanback" (Raw: "android.software.leanback")
+A: android:name(0x01010003)="com.dimobox.DimoboxDocumentsProvider" (Raw: "com.dimobox.DimoboxDocumentsProvider")
+A: android:permission(0x01010006)="android.permission.MANAGE_DOCUMENTS" (Raw: "android.permission.MANAGE_DOCUMENTS")
+A: android:name(0x01010003)="android.permission.SYSTEM_ALERT_WINDOW" (Raw: "android.permission.SYSTEM_ALERT_WINDOW")
+A: android:name(0x01010003)="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" (Raw: "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS")
+A: android:hasFragileUserData(0x0101059a)=(type 0x12)0xffffffff
+A: android:appCategory(0x01010545)=(type 0x10)0x0
+A: android:isGame(0x010103f4)=(type 0x12)0xffffffff
+Verified arm64-v8a SCSI, SB16 mixer, x64 fetch and JIT write cache
+Verified armeabi-v7a SCSI, SB16 mixer, x64 fetch and JIT write cache
+Verified x86 SCSI, SB16 mixer, x64 fetch and JIT write cache
+Verified x86_64 SCSI, SB16 mixer, x64 fetch and JIT write cache

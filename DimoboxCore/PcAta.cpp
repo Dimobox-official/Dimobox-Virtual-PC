@@ -1245,6 +1245,30 @@ void PcAta::ExecutePacket()
 // Порт данных
 // ============================================================
 
+// Первый элемент уже прошёл IoRead: если сработало другое устройство с тем
+// же адресом порта, буфер не продвинулся и ускорять передачу нельзя.
+uint32_t PcAta::CopyPioAfter(uint32_t before, uint8_t* dst, uint32_t width, uint32_t elements)
+{
+    if ((width != 2 && width != 4) || dmaPending ||
+        (state != State::Read && !(state == State::PacketIn && !packetDma)) ||
+        before >= sizeof(buffer) || bufPos != before + width || bufPos >= bufLen || bufLen > sizeof(buffer))
+    {
+        return 0;
+    }
+
+    // Последнее обращение (обе половины INSD) оставляем ReadData16:
+    // там меняются LBA, статус, IRQ и может подгружаться следующая порция.
+    const uint32_t available = (bufLen - bufPos - 1) / width;
+    const uint32_t n = elements < available ? elements : available;
+    if (n)
+    {
+        std::memcpy(dst, buffer + bufPos, n * width);
+        bufPos += n * width;
+    }
+    return n;
+}
+
+
 uint16_t PcAta::ReadData16()
 {
     if (state == State::PacketIn)

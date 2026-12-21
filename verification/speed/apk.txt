@@ -1,0 +1,14 @@
+package: name='com.dimobox' versionCode='297' versionName='2.9.7-speed-test' platformBuildVersionName='14' platformBuildVersionCode='34' compileSdkVersion='34' compileSdkVersionCodename='14'
+sdkVersion:'21'
+targetSdkVersion:'34'
+native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'
+Signer #1 certificate SHA-256 digest: bd11a3ef7df8d6611bd3c8cd7c7cfb1d5f81dc2a5eef8b16a585c803465ef44f
+Signer matches 2.9.6-desktop-test
+zipalign check passed
+Gradle assembleRelease with lintVitalRelease passed
+testReleaseUnitTest 16 passed
+Guest ISO SHA-256 A46C242E699717F5B302D35F1B64B8E314F54E74BD98688E8F6B9ABAC8D53AE4
+lib/arm64-v8a/libdimobox.so 8672328 bytes
+lib/armeabi-v7a/libdimobox.so 6152484 bytes
+lib/x86/libdimobox.so 8955384 bytes
+lib/x86_64/libdimobox.so 8807488 bytes

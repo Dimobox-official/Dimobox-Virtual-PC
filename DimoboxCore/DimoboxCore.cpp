@@ -31,6 +31,7 @@
 #include "PcBootLogo.h"
 #include "PcJitTest.h"
 #include "PcMachine.h"
+#include "PcBootHleTest.h"
 #include "PcFrontend.h"
 #include "PcDemo.h"
 #include "PcTest.h"
@@ -330,6 +331,7 @@ static void PcFromVm(PcConfig& pc, const VmConfig& vm)
     pc.jit = vm.jit || vm.turbo;
     pc.turbo = vm.turbo;
     pc.fastMode = vm.fastMode;
+    pc.bootHle = vm.bootHle;
     pc.ac97 = vm.ac97;
     pc.hwAccel = vm.hwAccel;
     pc.win9xLogoFix = vm.win9xLogoFix;
@@ -482,6 +484,9 @@ int main(int argc, char* argv[])
         return InstallSamplePrograms();
     }
 
+    if (argc > 1 && std::string(argv[1]) == "--test-boot-hle") return TestBootHle();
+    if (argc > 1 && std::string(argv[1]) == "--test-write-aliases") return TestWriteAliases();
+    if (argc > 1 && std::string(argv[1]) == "--test-jit-startup") return PcJitStartupTest();
     if (argc > 1 && std::string(argv[1]) == "--test-pc")
     {
         std::setvbuf(stdout, nullptr, _IONBF, 0);

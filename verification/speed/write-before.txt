@@ -1,0 +1,5 @@
+PASS write aliases, unrelated mappings and read cache
+PASS 2000 invalidations compared with full scan
+write cache 80000 fills + invalidations: 501.190 ms checksum=40000
+write cache 80000 fills + invalidations: 501.492 ms checksum=40000
+write cache 80000 fills + invalidations: 499.702 ms checksum=40000

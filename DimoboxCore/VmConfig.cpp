@@ -69,6 +69,7 @@ namespace
         out << "sse2=" << (config.sse ? 1 : 0) << "\n";
         out << "jit=" << (config.jit ? 1 : 0) << "\n";
         out << "fastMode=" << (config.fastMode ? 1 : 0) << "\n";
+        out << "bootHle=" << (config.bootHle ? 1 : 0) << "\n";
         out << "turbo=" << (config.turbo ? 1 : 0) << "\n";
         out << "ac97=" << (config.ac97 ? 1 : 0) << "\n";
         out << "hwaccel=" << (config.hwAccel ? 1 : 0) << "\n";
@@ -119,6 +120,9 @@ namespace
         }
 
         std::string line;
+
+        // Старые vm.cfg не должны наследовать HLE от ранее открытой машины.
+        config.bootHle = false;
 
         // старые vm.cfg без строки firmware: сторонний ROM, если он указан
         bool firmwareSet = false;
@@ -227,6 +231,7 @@ namespace
             if (key == "sse") { continue; }
             if (key == "jit") { config.jit = value != "0"; continue; }
             if (key == "fastMode") { config.fastMode = value == "1"; continue; }
+            if (key == "bootHle") { config.bootHle = value == "1"; continue; }
             if (key == "turbo") { config.turbo = value == "1"; continue; }
             if (key == "ac97") { config.ac97 = value != "0"; continue; }
             if (key == "hwaccel") { config.hwAccel = value != "0"; continue; }

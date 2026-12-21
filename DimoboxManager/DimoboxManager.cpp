@@ -1619,6 +1619,7 @@ namespace
         HWND sse = nullptr;
         HWND acpi = nullptr;
         HWND fastMode = nullptr;
+        HWND bootHle = nullptr;
         HWND disableHpet = nullptr, disableTsc = nullptr, multiThread = nullptr;
         HWND x64 = nullptr;
         HWND jit = nullptr;
@@ -2044,6 +2045,15 @@ namespace
             Check(state->fastMode, c.fastMode);
             pcAdd(Label(hwnd, Tx(L"Uses WHPX when compatible, otherwise JIT.",
                 L"Выбирает WHPX при совместимости, иначе JIT.", L"Вибирає WHPX за сумісності, інакше JIT."), L, T + 228, 560));
+
+            state->bootHle = pcAdd(Button(hwnd, Tx(L"Boot acceleration (HLE)", L"Ускорение загрузки (HLE)", L"Прискорення завантаження (HLE)"),
+                0, L, T + 264, 540, 24, BS_AUTOCHECKBOX));
+            Check(state->bootHle, c.bootHle);
+            pcAdd(Label(hwnd, Tx(L"Experimental. Runs supported operations natively",
+                L"Экспериментальный режим. Совместимые операции выполняются нативно",
+                L"Експериментальний режим. Сумісні операції виконуються нативно"), L, T + 296, 630));
+            pcAdd(Label(hwnd, Tx(L"when the guest OS starts without a snapshot.",
+                L"при запуске гостевой ОС без снимка.", L"під час запуску гостьової ОС без знімка."), L, T + 318, 630));
 
             // ---- Display ----
             page = 2;
@@ -2550,6 +2560,7 @@ namespace
                 candidate.jit = checked(state->jit);
                 candidate.hwAccel = checked(state->hwAccel);
                 candidate.fastMode = checked(state->fastMode);
+                candidate.bootHle = checked(state->bootHle);
                 candidate.pae = checked(state->pae);
                 candidate.ioapic = checked(state->ioapic);
                 candidate.cpuLimit = 25u * (unsigned)(std::max(0, sel(state->cpuLimit)) + 1);

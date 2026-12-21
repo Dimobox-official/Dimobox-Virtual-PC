@@ -1,24 +1,27 @@
-# Dimobox 2.9.3 GPU Test
+# Dimobox 2.9.7 Speed Test
 
-Предварительная версия для Android и Windows x64. Перед обновлением полностью выключите гостевую систему и сохраните копию виртуальной машины.
+Предварительная сборка для Android и Windows x64. Перед обновлением полностью выключите гостевую ОС и сделайте резервную копию ВМ.
 
-## Загрузки
+## Скачать
 
-- [Android APK](https://github.com/Dimobox-official/Dimobox-Virtual-PC/releases/download/v2.9.3-gpu-test/Dimobox-GPU-Android.apk) — ARM64, ARM32, x86 и x86-64. Пакет `com.dimobox`, код версии 293. Использована тестовая подпись Android Debug. Если подпись установленной версии отличается, сохраните данные перед удалением приложения.
-- [Windows x64 ZIP](https://github.com/Dimobox-official/Dimobox-Virtual-PC/releases/download/v2.9.3-gpu-test/Dimobox-GPU-Windows-x64.zip) — распакуйте в отдельную папку и запустите `DimoboxManager.exe`.
-- [Исходники 2.9.3](https://github.com/Dimobox-official/Dimobox-Virtual-PC/releases/download/v2.9.3-gpu-test/Dimobox-GPU-sources.zip) · [SHA-256](https://github.com/Dimobox-official/Dimobox-Virtual-PC/releases/download/v2.9.3-gpu-test/SHA256SUMS.txt) · [Сторонние компоненты](https://github.com/Dimobox-official/Dimobox-Virtual-PC/releases/download/v2.9.3-gpu-test/THIRD-PARTY-NOTICES.txt)
+- [Android APK](https://github.com/Dimobox-official/Dimobox-Virtual-PC/releases/download/v2.9.7-speed-test/Dimobox-Speed-Android.apk) — Android 5.0+, ARM32, ARM64, x86 и x86-64. Тестовая подпись совпадает с 2.9.3 GPU Test.
+- [Windows x64 ZIP](https://github.com/Dimobox-official/Dimobox-Virtual-PC/releases/download/v2.9.7-speed-test/Dimobox-Speed-Windows-x64.zip) — распакуйте в отдельную папку и запустите `DimoboxManager.exe`.
+- [Исходники 2.9.7](https://github.com/Dimobox-official/Dimobox-Virtual-PC/releases/download/v2.9.7-speed-test/Dimobox-Speed-sources.zip) · [SHA-256](https://github.com/Dimobox-official/Dimobox-Virtual-PC/releases/download/v2.9.7-speed-test/SHA256SUMS.txt) · [Лицензии](https://github.com/Dimobox-official/Dimobox-Virtual-PC/releases/download/v2.9.7-speed-test/THIRD-PARTY-NOTICES.txt)
 
-## Изменения
+Обе сборки включают ISO гостевых дополнений.
 
-- Исправили обработку шейдеров Direct3D 9, тени в тестовой сцене, передачу текстур DXT и цвета на 16-битных поверхностях.
-- Ускорили программную отрисовку и передачу кадров через OpenGL ES. При частичных изменениях экрана Android обновляет нужные полосы текстуры.
-- Добавили в Android отдельный счётчик команд показа 3D рядом с FPS, MIPS и разрешением.
-- Включили изменения Plus Test для холодного запуска, сети NAT, виртуального модема для Windows 9x и USB. Обе сборки содержат диск гостевых дополнений. На диске есть сторонние драйверы, а часть драйверов Dimobox имеет тестовую подпись.
+## Что изменилось с 2.9.3
+
+- Ускорили поиск и сброс блоков JIT, чтение инструкций x64 и копирование данных. Экспериментальный режим HLE ускоряет отдельные операции при холодном запуске без снимка ВМ.
+- В Android добавили **Процессор → Профиль быстрого старта с нуля**. Профиль выбирает одно гостевое ядро, лимит 100%, JIT при поддержке, быстрый режим и HLE. Сохраните изменения. Для сравнения с обычным запуском отключите **Ускорение загрузки (HLE)**.
+- Уменьшили объём данных, передаваемых в текстуру при движении курсора и прокрутке узких окон. Обновили обработку внешней мыши.
+- В Android добавили **Диски и носители → Настроить старый ПК** для DOS и Windows 95/98. Доступны ISA с IDE и вариант с экспериментальным SCSI AHA-1542A на семь устройств. Для установленной ОС проверяйте смену оборудования на копии ВМ. Профиль отключает PCI и USB. Для SB16 и SCSI требуются гостевые драйверы.
+- Сократили выделение памяти в микшере SB16. Системный проводник Android теперь позволяет копировать папку выключенной ВМ целиком. Внешние образы за пределами этой папки нужно сохранить отдельно.
 
 ## Проверки и ограничения
 
-На Adreno 840 пройдены 13 проверок OpenGL ES, 13 проверок программного режима и три теста копирования. На Windows x64 прошла 261 проверка эмулятора ПК. Сборки подготовлены и проверены локально.
+На ПК при загрузке Windows 10 с нуля время выполнения первых 1,25 млрд гостевых инструкций сократилось в среднем с 33,40 до 31,36 с относительно 2.9.6. Это ранний этап загрузки. Время до рабочего стола и FPS на Android в этой сборке не измерялись.
 
-В двух запусках Half-Life 2 2003 Mappack на карте `alyx` в окне 800×600 под Windows 7 x64 ядро обработало в среднем 28,48 и 62,00 команды показа в секунду. Тест проводился без звука, сети и вывода на экран Android. Стабильные 60 FPS и прирост скорости в игре пока не подтверждены.
+Прошли 268 проверок ядра ПК, 57 тестов HLE и 16 модульных тестов Android. Запуск на физических устройствах Android пока не проверен.
 
-[Методика и результаты](https://github.com/Dimobox-official/Dimobox-Virtual-PC/blob/v2.9.3-gpu-test/GPU-TEST.md) · [Исходники тега](https://github.com/Dimobox-official/Dimobox-Virtual-PC/tree/v2.9.3-gpu-test) · [Список пакетов драйверов из Microsoft Update Catalog](https://github.com/Dimobox-official/Dimobox-Virtual-PC/blob/v2.9.3-gpu-test/guest/additions/PACKAGES.CSV)
+[Настройки, методика и результаты](https://github.com/Dimobox-official/Dimobox-Virtual-PC/blob/v2.9.7-speed-test/SPEED-TEST.md)

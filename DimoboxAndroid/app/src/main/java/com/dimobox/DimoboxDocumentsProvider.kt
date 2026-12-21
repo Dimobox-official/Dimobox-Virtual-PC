@@ -49,8 +49,7 @@ class DimoboxDocumentsProvider : DocumentsProvider() {
             if (!paths.isRoot(f)) {
                 flags = flags or Document.FLAG_SUPPORTS_DELETE or Document.FLAG_SUPPORTS_RENAME
                 if (android.os.Build.VERSION.SDK_INT >= 24) {
-                    flags = flags or Document.FLAG_SUPPORTS_MOVE
-                    if (f.isFile) flags = flags or Document.FLAG_SUPPORTS_COPY
+                    flags = flags or Document.FLAG_SUPPORTS_MOVE or Document.FLAG_SUPPORTS_COPY
                 }
             }
         }
@@ -131,11 +130,11 @@ class DimoboxDocumentsProvider : DocumentsProvider() {
         return id
     }
 
-    override fun copyDocument(sourceDocumentId: String, targetParentDocumentId: String): String {
-        val source = file(sourceDocumentId)
+    @Synchronized override fun copyDocument(sourceDocumentId: String, targetParentDocumentId: String): String {
+        val source = writable(sourceDocumentId)
         val parent = writable(targetParentDocumentId, true)
         val paths = paths()
-        val target = paths.copyFile(source, parent)
+        val target = paths.copyTree(source, parent) { writable(it) }
         return paths.id(targetParentDocumentId.substringBefore(':'), target).also { changed(it) }
     }
 

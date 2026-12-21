@@ -12,6 +12,7 @@
 #include <atomic>
 
 #include "PcCpu.h"
+#include "PcJitMemoryRun.h"
 #include "PcMachine.h"
 
 #include <algorithm>
@@ -113,7 +114,7 @@ namespace
         {
             std::vector<Slot> old;
             old.swap(slots);
-            size_t n = old.empty() ? (1u << 18) : old.size() * 2;
+            size_t n = old.empty() ? 4 : old.size() * 2;
             slots.assign(n, Slot{ { 0, 0, 0, Empty }, nullptr });
             mask = n - 1;
             count = 0;
@@ -140,7 +141,7 @@ namespace
 
         void Set(const Key& k, uint8_t* entry)
         {
-            if ((count + 1) * 2 > slots.size()) Grow();
+            if ((count + 1) * 4 > slots.size() * 3) Grow();
 
             for (size_t i = Home(k);; i = (i + 1) & mask)
             {
@@ -182,14 +183,79 @@ namespace
             count--;
         }
 
+    };
+
+    // Keep each physical page's translations next to its SMC mask. A growth
+    // or an invalidation no longer walks unrelated code from other processes.
+    struct CodePage
+    {
+        BlockTable blocks;
+        std::array<uint64_t, 64> codeBytes{};
+        // Only instructions straddling a page need a second reference.
+        std::vector<Key> incoming;
+    };
+
+    class CodePages
+    {
+        using Group = std::array<std::unique_ptr<CodePage>, 1024>;
+        // JIT keys use 32-bit physical RAM offsets (20 bits of page number).
+        std::array<std::unique_ptr<Group>, 1024> groups{};
+    public:
+        CodePage* Find(uint32_t page) const
+        {
+            const auto& group = groups[page >> 10];
+            return group ? (*group)[page & 1023].get() : nullptr;
+        }
+        CodePage& Get(uint32_t page)
+        {
+            auto& group = groups[page >> 10];
+            if (!group) group = std::make_unique<Group>();
+            auto& p = (*group)[page & 1023];
+            if (!p) p = std::make_unique<CodePage>();
+            return *p;
+        }
+        bool Erase(uint32_t page)
+        {
+            CodePage* p = Find(page);
+            if (!p) return false;
+            for (const Key& k : p->incoming)
+                if (auto* start = Find(k.phys >> 12)) start->blocks.Erase(k);
+            (*groups[page >> 10])[page & 1023].reset();
+            return true;
+        }
         void Clear()
         {
-            if (count) for (Slot& s : slots) { s.key.sig = Empty; s.entry = nullptr; }
-            count = 0;
+            for (auto& group : groups) group.reset();
         }
     };
 }
 
+
+bool PcJitPageTableTest()
+{
+    CodePages pages;
+    uint8_t entries[2]{};
+    const Key cross{4095, 4095, 0, 1}, other{4095, 4095, 0, 2}, high{0xFFFFFFFFu, 5, 0, 0};
+    if (pages.Find(0) || pages.Erase(1)) return false;
+    auto& zero = pages.Get(0).blocks;
+    zero.Set(cross, entries);
+    zero.Set(other, nullptr);
+    pages.Get(1).incoming.push_back(cross);
+    pages.Get(0xFFFFF).blocks.Set(high, entries + 1);
+    if (!pages.Erase(1) || pages.Find(1) || zero.Find(cross) || !zero.Find(other) || *zero.Find(other)) return false;
+    auto key = [](uint32_t i) { return Key{17, (i << 12) | 17, 0, i & 7}; };
+    for (uint32_t i = 0; i < 16000; ++i) zero.Set(key(i), entries + (i & 1));
+    for (uint32_t i = 0; i < 16000; i += 3) zero.Erase(key(i));
+    for (uint32_t i = 0; i < 16000; ++i)
+    {
+        auto* slot = zero.Find(key(i));
+        if (i % 3 == 0 ? slot != nullptr : !slot || *slot != entries + (i & 1)) return false;
+    }
+    auto* last = pages.Find(0xFFFFF);
+    if (!last || !last->blocks.Find(high) || *last->blocks.Find(high) != entries + 1) return false;
+    pages.Clear();
+    return !pages.Find(0) && !pages.Find(0xFFFFF);
+}
 
 struct PcCpu::JitState
 {
@@ -279,18 +345,25 @@ struct PcCpu::JitState
         return true;
     }
 
-    // nullptr — с этого адреса блок не построить
-    BlockTable blocks;
+    CodePages pages;
 
-    // физическая страница -> ключи её блоков
-    std::unordered_map<uint32_t, std::vector<Key>> pages;
+    // Per CPU, never shared across guests. The filter only chooses when to
+    // compile. Even a hash collision still requires the full block key check.
+    std::vector<uint64_t> startupSeen;
+    bool FirstStartupVisit(const Key& key)
+    {
+        constexpr unsigned bits = 24;
+        if (startupSeen.empty()) startupSeen.resize(1u << (bits - 6));
+        const uint32_t i = uint32_t(KeyHash{}(key)) & ((1u << bits) - 1);
+        const uint64_t bit = uint64_t(1) << (i & 63);
+        auto& word = startupSeen[i >> 6];
+        if (word & bit) return false;
+        word |= bit;
+        return true;
+    }
 
     // сколько раз страница сбрасывалась записью (часто — код вперемешку с данными: такую не переводим)
     std::vector<uint16_t> resets;
-
-    // физическая страница -> какие её байты заняты переведёнными блоками (бит на байт): запись мимо них
-    // (данные рядом с кодом) блоки не сбрасывает
-    std::unordered_map<uint32_t, std::array<uint64_t, 64>> codeBytes;
 
     // из них — imm32, которые блоки читают из памяти при выполнении: запись только в них не сбрасывает блоки
     std::unordered_map<uint32_t, std::array<uint64_t, 64>> dynBytes;
@@ -2078,9 +2151,7 @@ void PcCpu::JitFlush()
     {
         jit->codeGen++;
         jitCodeGenMirror = jit->codeGen;
-        jit->blocks.Clear();
-        jit->pages.clear();
-        jit->codeBytes.clear();
+        jit->pages.Clear();
         jit->dynBytes.clear();
         jit->used = 0;
         jit->coldTop = 0;
@@ -2128,20 +2199,7 @@ void PcCpu::JitInvalidatePage(uint32_t page)
     jit->codeGen++;
     jitCodeGenMirror = jit->codeGen;
 
-    auto it = jit->pages.find(page);
-
-    if (it != jit->pages.end())
-    {
-        for (const Key& key : it->second)
-        {
-            jit->blocks.Erase(key);
-        }
-
-        jit->pages.erase(it);
-        jit->ForgetRecent();
-    }
-
-    jit->codeBytes.erase(page);
+    if (jit->pages.Erase(page)) jit->ForgetRecent();
     jit->dynBytes.erase(page);
 
     // код вперемешку с часто меняемыми данными: дальше интерпретатором
@@ -2161,9 +2219,7 @@ void PcCpu::JitCodeWrite(uint32_t a, uint32_t size)
 
     if (jit && !noBytes)
     {
-        auto it = jit->codeBytes.find(page);
-
-        if (it != jit->codeBytes.end())
+        if (const auto* p = jit->pages.Find(page))
         {
             uint32_t from = a & 0xFFF;
             uint32_t to = std::min<uint32_t>(from + size, 0x1000);
@@ -2174,7 +2230,7 @@ void PcCpu::JitCodeWrite(uint32_t a, uint32_t size)
             {
                 uint64_t bit = 1ull << (i & 63);
 
-                if ((it->second[i >> 6] & bit) && !(dyn != jit->dynBytes.end() && (dyn->second[i >> 6] & bit)))
+                if ((p->codeBytes[i >> 6] & bit) && !(dyn != jit->dynBytes.end() && (dyn->second[i >> 6] & bit)))
                 {
                     hit = true;
                     break;
@@ -2536,6 +2592,26 @@ bool PcCpu::JitRun(int& n, int limit)
     // быстрый кэш, затем таблица (итераторы — только при промахе: в отладочной сборке они дорогие)
     bool found = fastEntry != nullptr || (recent.key == key && recent.generation == jit->recentGeneration);
 
+    // At boot millions of distinct targets rapidly saturate the 64K heat
+    // array. On a first visit skip both compilation and the large map lookup.
+    // Explicit DIMOBOX_HEAT and the differential tests retain their old policy.
+    static const int heatLevel = []()
+    {
+        char* v = nullptr;
+        size_t len = 0;
+        _dupenv_s(&v, &len, "DIMOBOX_HEAT");
+        int r = v ? (int)strtol(v, nullptr, 0) : -1;
+        free(v);
+        return r;
+    }();
+    const bool startupTier = !found && heatLevel < 0 && !gJitNoTier && m.BootHleActive();
+    if (startupTier && jit->FirstStartupVisit(key))
+    {
+        jitCold = true;
+        jitColdLeft = 64;
+        return false;
+    }
+
     if (fastEntry)
     {
         entry = fastEntry;
@@ -2547,7 +2623,8 @@ bool PcCpu::JitRun(int& n, int limit)
     }
     else
     {
-        uint8_t** it = jit->blocks.Find(key);
+        auto* p = jit->pages.Find(page);
+        uint8_t** it = p ? p->blocks.Find(key) : nullptr;
         jitMapFinds++;
 
         found = it != nullptr;
@@ -2566,15 +2643,6 @@ bool PcCpu::JitRun(int& n, int limit)
     // Порог: DIMOBOX_HEAT (0 — выключен, перевод с первого захода). Без переменной: ярус включён только при
     // буфере кода меньше 512 МБ (в старых замерах Win10 на телефоне с 512 МБ буфера перевод с первого захода
     // был быстрее на 3% — но те замеры были до retry-стаба и других правок, проверяется снова A/B-замером).
-    static const int heatLevel = []()
-    {
-        char* v = nullptr;
-        size_t len = 0;
-        _dupenv_s(&v, &len, "DIMOBOX_HEAT");
-        int r = v ? (int)strtol(v, nullptr, 0) : -1;
-        free(v);
-        return r;
-    }();
     bool tierColdBlocks = jit->size < (512u << 20);
 #if defined(__ANDROID__) && defined(__aarch64__)
     // Windows startup touches many blocks once. On a single fast core,
@@ -2583,7 +2651,7 @@ bool PcCpu::JitRun(int& n, int limit)
 #endif
     const int heatMax = heatLevel >= 0 ? heatLevel : (tierColdBlocks ? 1 : 0);
 
-    if (!found && heatMax > 0 && !gJitNoTier)
+    if (!found && !startupTier && heatMax > 0 && !gJitNoTier)
     {
         uint32_t h = (phys * 0x9E3779B1u) ^ (eip * 0x85EBCA6Bu) ^ (longMode ? ripHigh : 0u);
         uint8_t& heat = jitHeat[(h >> 16) & 0xFFFF];
@@ -2609,9 +2677,9 @@ bool PcCpu::JitRun(int& n, int limit)
 
         // отладка: новый блок начинается в байтах, уже покрытых другим блоком (вход в середину)
         {
-            auto it = jit->codeBytes.find(page);
+            const auto* p = jit->pages.Find(page);
             uint32_t at = phys & 0xFFF;
-            if (it != jit->codeBytes.end() && ((it->second[at >> 6] >> (at & 63)) & 1)) jitCoveredCompiles++;
+            if (p && ((p->codeBytes[at >> 6] >> (at & 63)) & 1)) jitCoveredCompiles++;
         }
 
         auto compileStart = std::chrono::steady_clock::now();
@@ -2636,12 +2704,13 @@ bool PcCpu::JitRun(int& n, int limit)
             return false;
         }
 
-        jit->blocks.Set(key, entry);
-        jit->pages[page].push_back(key);
+        // Compile can flush the entire code cache. Reacquire the page here.
+        auto& owner = jit->pages.Get(page);
+        owner.blocks.Set(key, entry);
 
         // байты блока (хотя бы первый — и для «блока нет»)
         {
-            auto& mask = jit->codeBytes[page];
+            auto& mask = owner.codeBytes;
             uint32_t from = phys & 0xFFF;
             uint32_t to = entry ? std::min<uint32_t>(std::max(jitBlockEnd, from + 1), 0x1000) : from + 1;
 
@@ -2683,8 +2752,9 @@ bool PcCpu::JitRun(int& n, int limit)
         if (entry && jitCrossPage != ~0u && jitCrossPage < jitCode.size())
         {
             uint32_t p2 = jitCrossPage;
-            jit->pages[p2].push_back(key);
-            auto& mask2 = jit->codeBytes[p2];
+            auto& second = jit->pages.Get(p2);
+            second.incoming.push_back(key);
+            auto& mask2 = second.codeBytes;
 
             MarkCode(mask2, 0, std::min<uint32_t>(jitCrossBytes, 4096));
 
@@ -2717,7 +2787,7 @@ bool PcCpu::JitRun(int& n, int limit)
 
     // 64 бита и плоский 32-бит (ARM64): запомнить блок для быстрых переходов из других блоков (RET, косвенные,
     // на другую страницу); «кольцо» в таблице — cpl | sig << 8
-    if (longMode || IsFlat32(sig))
+    if (!fastEntry && (longMode || IsFlat32(sig)))
     {
         JitState::Fast& f = jit->fast[JitFastIndex(eip)];
 

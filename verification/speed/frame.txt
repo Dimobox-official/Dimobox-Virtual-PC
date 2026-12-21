@@ -1,0 +1,11 @@
+3D submission meter passed: elapsed time, wrap, idle, restart
+Tall window upload: 6912000 / 27136000 bytes
+11x1400 opposite corners: 88 / 61600 bytes
+47x1069 opposite corners: 376 / 200972 bytes
+137x1031 opposite corners: 72 / 564988 bytes
+1024x768 16 cursor updates: full rows 2281472 bytes, rectangles 118144 bytes
+1920x1080 16 cursor updates: full rows 4277760 bytes, rectangles 118144 bytes
+3392x2400 16 cursor updates: full rows 7557376 bytes, rectangles 118144 bytes
+3392x2400 opposite corners: 128 / 32563200 bytes
+3840x2400 opposite corners: 128 / 36864000 bytes
+Android frame tests passed

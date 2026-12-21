@@ -1328,6 +1328,12 @@ void PcMachine::PowerOn()
 
     cpu.Reset();
     cpu.jitEnabled = config.jit;
+    bootHleArmed = config.bootHle && cpuCount == 1;
+    bootHleStart = cpu.instructions;
+    bootHleStats = {};
+#if defined(__ANDROID__)
+    showBootHle.store(BootHleActive(), std::memory_order_relaxed);
+#endif
     pic.Reset();
     pit.Reset();
     kbc.Reset();
@@ -1805,6 +1811,9 @@ void PcMachine::ThreadMain(std::atomic<bool>& running)
             uint64_t all = 0;
             for (int i = 0; i < cpuCount; i++) all += cpus[i]->instructions;
             mips = (double)(all - counted) / elapsed / 1e6;
+#if defined(__ANDROID__)
+            showBootHle.store(BootHleActive(), std::memory_order_relaxed);
+#endif
             counted = all;
             second = now;
         }

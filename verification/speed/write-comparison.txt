@@ -1,0 +1,22 @@
+PreIndex PASS write aliases, unrelated mappings and read cache
+PreIndex PASS 2000 invalidations compared with full scan
+PreIndex write cache 80000 fills + invalidations: 497.248 ms checksum=40000
+PreIndex write cache 80000 fills + invalidations: 499.362 ms checksum=40000
+PreIndex write cache 80000 fills + invalidations: 500.786 ms checksum=40000
+FinalB PASS write aliases, unrelated mappings and read cache
+FinalB PASS 2000 invalidations compared with full scan
+FinalB PASS shared physical mapping across legacy and long mode
+FinalB write cache 80000 fills + invalidations: 1.811 ms checksum=40000
+FinalB write cache 80000 fills + invalidations: 1.801 ms checksum=40000
+FinalB write cache 80000 fills + invalidations: 1.797 ms checksum=40000
+FinalB PASS write aliases, unrelated mappings and read cache
+FinalB PASS 2000 invalidations compared with full scan
+FinalB PASS shared physical mapping across legacy and long mode
+FinalB write cache 80000 fills + invalidations: 2.083 ms checksum=40000
+FinalB write cache 80000 fills + invalidations: 2.004 ms checksum=40000
+FinalB write cache 80000 fills + invalidations: 1.904 ms checksum=40000
+PreIndex PASS write aliases, unrelated mappings and read cache
+PreIndex PASS 2000 invalidations compared with full scan
+PreIndex write cache 80000 fills + invalidations: 510.447 ms checksum=40000
+PreIndex write cache 80000 fills + invalidations: 498.952 ms checksum=40000
+PreIndex write cache 80000 fills + invalidations: 496.611 ms checksum=40000

@@ -4,11 +4,11 @@ An x86/x86-64 PC emulator for Windows and Android that runs DOS, Windows 95–11
 
 The source code was published on **December 14, 2026** under the [MIT license](LICENSE). Prebuilt packages are available from [Releases](../../releases).
 
-## Dimobox 2.9.3 GPU Test
+## Dimobox 2.9.7 Speed Test
 
-[Release notes and downloads](RELEASE-NOTES.md) · [GPU benchmarks and limitations](GPU-TEST.md) · [Checksums](https://github.com/Dimobox-official/Dimobox-Virtual-PC/releases/download/v2.9.3-gpu-test/SHA256SUMS.txt)
+[Release notes and downloads](RELEASE-NOTES.md) · [Speed tests and limitations](SPEED-TEST.md) · [Checksums](https://github.com/Dimobox-official/Dimobox-Virtual-PC/releases/download/v2.9.7-speed-test/SHA256SUMS.txt)
 
-This tag contains the sources for the GPU test builds. Both the Windows x64 ZIP and the universal Android APK include the guest additions disc. The Android package uses a debug signing certificate. Shut the guest down and back up your VMs before testing.
+This tag contains the sources for the Speed Test builds. Both the Windows x64 ZIP and the universal Android APK include the guest additions disc. The Android package uses a debug signing certificate. Shut the guest down and back up your VMs before testing.
 
 ## Verification and security
 
